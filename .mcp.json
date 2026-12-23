@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "study": {
+      "command": "uv",
+      "args": ["run", "--quiet", "--directory", "${CLAUDE_PLUGIN_ROOT}", "study-mcp"]
+    }
+  }
+}

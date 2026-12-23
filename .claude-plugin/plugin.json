@@ -1,0 +1,9 @@
+{
+  "name": "study",
+  "version": "0.2.3",
+  "description": "강의자료 학습 에이전트: MCP 서버(도구 11개)와 사용 방법 skill. 자료 분석, 예상문제 출제와 채점, 약점 진단, 검증 결과 조회. 같은 데이터를 쓰는 웹 화면 포함",
+  "author": {
+    "name": "jung-seon-woo"
+  },
+  "keywords": ["study", "quiz", "exam", "mcp", "education"]
+}

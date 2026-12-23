@@ -1,0 +1,14 @@
+{
+  "name": "study-agent",
+  "description": "강의자료 학습 에이전트 플러그인 (MCP 서버 + 사용 방법 skill)",
+  "owner": {
+    "name": "jung-seon-woo"
+  },
+  "plugins": [
+    {
+      "name": "study",
+      "source": "./",
+      "description": "강의자료 학습 에이전트 MCP 서버 + 사용 방법 skill"
+    }
+  ]
+}
