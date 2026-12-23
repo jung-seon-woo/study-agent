@@ -66,10 +66,7 @@ def run(lecture_dir: Path, exam_path: Path | None = None, progress=None, on_lect
 
     def work(arg: tuple[int, dict]) -> dict:
         n, lecture = arg
-        analysis = generate.analyze(lecture, style)
-        concepts = generate.tidy_concepts(analysis, style)
-        for c in concepts:
-            c["fail"] = evaluate.ground(c, lecture, need_answer=False)
+        analysis = generate.summarize(lecture, style)
         out = {"id": lecture["id"], "pages": len(lecture["pages"]), "analysis": analysis, "shown": shown,
                "A": None, "B": None}
         out[shown] = make(n, lecture, out, shown)
@@ -82,6 +79,10 @@ def run(lecture_dir: Path, exam_path: Path | None = None, progress=None, on_lect
                 q["doubt"] = "다시 풀었을 때 답을 정하지 못함"
             elif not evaluate.answers_overlap({"answer": answer}, q):
                 q["doubt"] = f"다시 풀었을 때 다른 답이 나옴: {answer}"
+        try:
+            generate.add_choices(lecture, [q for q in grounded if not q["doubt"]])
+        except Exception as e:  # 보기를 못 만들어도 주관식으로는 쓸 수 있다
+            llm.log.warning("객관식 보기 실패 [%s] %s", lecture["id"], e)
         step(f"정리와 예상문제 완료: {lecture['id']}")
         if on_lecture:
             on_lecture(out)

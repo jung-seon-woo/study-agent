@@ -1,6 +1,8 @@
 """검증과 채점. LLM을 쓰지 않는 부분은 전부 여기 있다."""
 import math
 import re
+import unicodedata
+from difflib import SequenceMatcher
 
 from .ingest import norm
 
@@ -25,6 +27,48 @@ def ground(item: dict, lecture: dict, need_answer: bool) -> str | None:
         if item.get("type") != "계산" and not any(a and a in pages[page] for a in answers):
             return "정답이 그 쪽 원문에 없음"
     return None
+
+
+def plain(s: str) -> str:
+    """원문 대조용: 수식 글꼴(𝑋→X)을 보통 글자로 바꾸고, 글자와 숫자만 남긴다(목록 기호, 문장부호 제거)."""
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(s)).lower().replace("×", "x"))
+
+
+def locate(concept: dict, lecture: dict) -> str | None:
+    """개념의 인용 구절을 원문에서 찾는다. 찾으면 page를 실제 쪽으로 바로잡고 None, 못 찾으면 이유.
+
+    AI가 쪽 번호를 틀리게 적거나 떨어진 줄을 이어 붙인 경우는 원문에 있는 말이므로 인정한다:
+    한 쪽에서 4자 이상 이어진 조각들로 구절의 90% 이상이 채워지면 찾은 것으로 본다.
+    """
+    quote = plain(concept.get("evidence", ""))
+    if len(quote) < 8:
+        return "근거 구절이 너무 짧음"
+    said = concept.get("page") if isinstance(concept.get("page"), int) else 0
+    pages = sorted(((p["n"], plain(p["text"])) for p in lecture["pages"]), key=lambda x: abs(x[0] - said))
+    for n, text in pages:
+        if quote in text:
+            concept["page"] = n
+            return None
+    for n, text in pages:
+        blocks = SequenceMatcher(None, quote, text, autojunk=False).get_matching_blocks()
+        if sum(b.size for b in blocks if b.size >= 4) >= 0.9 * len(quote):
+            concept["page"] = n
+            return None
+    return "근거 구절이 자료에 없음"
+
+
+GREEK = dict(alpha="α", beta="β", gamma="γ", delta="δ", epsilon="ε", theta="θ", lambda_="λ", mu="μ", sigma="σ")
+
+
+def foreign(sentence: str, source: str) -> list[str]:
+    """문장에 나온 숫자와 영어 낱말 가운데 자료(source는 plain을 거친 전체 글)에 없는 것."""
+    out = []
+    for w in re.findall(r"\d[\d,.]*|[A-Za-z][A-Za-z0-9]+", unicodedata.normalize("NFKC", sentence)):
+        key = plain(w)
+        letter = GREEK.get(key) or GREEK.get(key + "_")
+        if key not in source and key.rstrip("s") not in source and not (letter and letter in source):
+            out.append(w)
+    return out
 
 
 def strict_hit(blank: dict, pool: list[dict]) -> int | None:

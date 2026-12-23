@@ -29,7 +29,7 @@ description: 강의자료 학습 에이전트(study MCP 서버) 사용법. 사�
 
 ## 3. 문제 풀이 순서
 
-1. `get_questions(course_id, mode, count)`로 문제를 받는다. 처음이면 `mode="new"`, 복습이면 `mode="wrong"`
+1. `get_questions(course_id, mode, count, form)`로 문제를 받는다. 사용자가 객관식을 원하면 `form="choice"`로 받아 보기를 1~4번으로 보여 주고, 고른 번호의 보기 글자를 `submit_answer`에 낸다. 말이 없으면 주관식이다. 처음이면 `mode="new"`, 복습이면 `mode="wrong"`
 2. **한 번에 한 문제씩** 낸다. 빈칸은 `____`로 표시돼 있다
 3. 사용자가 답하면 `submit_answer`로 채점한다
 4. 결과를 알려 준다: 정답 여부, 정답, 근거(`source`와 `evidence`)

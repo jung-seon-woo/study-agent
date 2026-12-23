@@ -47,18 +47,23 @@ def cmd_analyze(args) -> None:
 
 
 def cmd_quiz(args) -> None:
-    items = service.questions(args.course, "wrong" if args.wrong else "new", args.n, args.lecture)
+    items = service.questions(args.course, "wrong" if args.wrong else "new", args.n, args.lecture,
+                              form="choice" if args.choice else "short")
     if not items:
         print("풀 문제가 없습니다.")
         return
     right = 0
     for i, q in enumerate(items, 1):
         print(f"\n[{i}/{len(items)}] ({q['concept']})\n{q['question']}")
+        for n, c in enumerate(q.get("choices", []), 1):
+            print(f"  {n}. {c}")
         try:
             answer = input("답> ")
         except (EOFError, KeyboardInterrupt):
             print("\n중단했습니다.")
             break
+        if q.get("choices") and answer.strip() in ("1", "2", "3", "4"):
+            answer = q["choices"][int(answer) - 1]
         r = service.submit(args.course, q["question_id"], answer)
         right += r["correct"]
         print(("정답" if r["correct"] else f"오답. 정답: {r['correct_answer']}") + f"   근거: {r['source']} “{r['evidence']}”")
@@ -105,6 +110,15 @@ def cmd_report(args) -> None:
     print(f"저장: {report.build(data, ROOT / 'report.html')}")
 
 
+def cmd_export(args) -> None:
+    from pathlib import Path
+
+    from . import export
+    out = Path(args.out)
+    out.write_text(export.build(args.courses), "utf-8")
+    print(f"저장: {out.resolve()} ({out.stat().st_size / 1e6:.1f}MB)")
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(prog="study", description="강의자료 학습 에이전트")
@@ -117,10 +131,15 @@ def main() -> None:
     p.add_argument("--reuse", action="store_true", help="저장된 AI 응답 재사용")
     p.add_argument("--style", default="", help='개념 정리 방식 (예: "용어 위주로 짧게")')
     p.set_defaults(fn=cmd_analyze)
+    p = sub.add_parser("export", help="서버 없이 열리는 HTML 파일 하나로 내보내기")
+    p.add_argument("courses", nargs="*", help="과목 id (비우면 전부)")
+    p.add_argument("-o", "--out", default="study-agent.html")
+    p.set_defaults(fn=cmd_export)
     p = sub.add_parser("quiz", help="터미널에서 문제 풀기")
     p.add_argument("course")
     p.add_argument("-n", type=int, default=5)
     p.add_argument("--wrong", action="store_true", help="틀린 문제만")
+    p.add_argument("--choice", action="store_true", help="4지선다 객관식으로 풀기")
     p.add_argument("--lecture", default="")
     p.set_defaults(fn=cmd_quiz)
     for name, fn, text in (("weak", cmd_weak, "약한 개념"), ("verify", cmd_verify, "검증 결과")):

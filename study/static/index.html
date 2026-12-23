@@ -45,7 +45,7 @@ p.lead { color:var(--sub); margin:0 0 16px; }
 .chip.exam { border-color:var(--warn); background:var(--warnbg); color:var(--warn); }
 .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 input[type=text], select { font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; }
-button.b { font:inherit; padding:7px 14px; border:1px solid var(--line); border-radius:8px; background:#fff; cursor:pointer; }
+button.b, a.b { color:inherit; text-decoration:none; font:inherit; padding:7px 14px; border:1px solid var(--line); border-radius:8px; background:#fff; cursor:pointer; }
 button.b:hover { border-color:var(--acc); color:var(--acc); }
 button.del { font-size:13px; padding:4px 10px; color:var(--sub); } button.del:hover { border-color:var(--bad); color:var(--bad); }
 button.p { font:inherit; font-weight:700; padding:9px 22px; border:0; border-radius:8px; background:var(--acc); color:#fff; cursor:pointer; }
@@ -55,7 +55,9 @@ button.p:disabled { background:#b3bdd0; cursor:default; }
 textarea { font:inherit; width:100%; padding:9px 12px; border:1px solid var(--line); border-radius:8px; resize:vertical; }
 .chip.on { border-color:var(--acc); background:var(--acc2); color:var(--acc); }
 .det { margin:6px 0 0; padding-left:20px; } .det li { margin:2px 0; }
-td.imp-ref { font-size:14px; color:var(--sub); } td.imp-key { background:#fbfaf3; }
+.opts { display:grid; gap:6px; } .opts button { font:inherit; text-align:left; padding:9px 12px; border:1px solid var(--line); border-radius:8px; background:#fff; color:inherit; cursor:pointer; }
+.opts button:hover { border-color:var(--acc); } .opts .right { border-color:#2e8b57; background:#e9f6ee; } .opts .wrong { border-color:#c0392b; background:#fdeeec; }
+.seg { display:inline-flex; border:1px solid var(--acc); border-radius:8px; overflow:hidden; } .seg button { font:inherit; border:0; padding:7px 14px; background:#fff; color:var(--acc); cursor:pointer; } .seg button.on { background:var(--acc); color:#fff; }
 .src { font-size:13px; color:var(--sub); border-left:3px solid var(--line); padding-left:10px; margin-top:8px; }
 .res { font-weight:700; } .res.ok { color:var(--ok); } .res.bad { color:var(--bad); }
 table { width:100%; border-collapse:collapse; font-size:14px; }
@@ -94,10 +96,46 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const pct = (a, b) => b ? Math.round(a * 100 / b) : 0;
 const TABS = [['home', '내 과목'], ['concepts', '개념 정리'], ['quiz', '예상문제'], ['weak', '약점 진단'], ['verify', '검증']];
 let courses = [], C = null, tab = 'home', files = [], timer = null, busy = false, uploadError = '';
+let form = 'short'; try { form = localStorage.getItem('form') === 'choice' ? 'choice' : 'short'; } catch (e) {}
 let presets = {}, upStyle = '', reStyle = null, styleBusy = false;
 let flt = {lec: '', state: ''}, W = null, advice = null, adviceBusy = false, adviceError = '';
 
+const OFF = window.OFFLINE;  // 내보낸 파일이면 서버 대신 파일 안의 자료를 쓴다
+const saved = id => { try { return JSON.parse(localStorage.getItem('study-' + id)) || {}; } catch (e) { return {}; } };
+const norm = s => String(s).toLowerCase().replaceAll('×', 'x').replace(/[\s_\-–—·•()\[\]{}'"“”‘’`.,:;/*]+/g, '');
+let memory = {};  // 브라우저가 저장을 막으면 창을 닫을 때까지만 기억한다
+const record = id => memory[id] || (memory[id] = saved(id));
+function keep(id) { try { localStorage.setItem('study-' + id, JSON.stringify(memory[id])); } catch (e) {} }
+function offline(path, opts) {
+  const [, , kind, id, what] = path.split('/'), method = (opts || {}).method || 'GET';
+  if (kind === 'presets') return {};
+  const okq = c => c.lectures.flatMap(l => l[l.shown]).filter(q => !q.fail && !q.doubt);
+  if (!id) return OFF.courses.map(c => { const qs = okq(c), a = qs.map(q => record(c.id)[q.qid]).filter(Boolean);
+    return {...c, lectures: null, total: qs.length, tried: a.length, correct: a.filter(x => x.correct).length}; });
+  const c = OFF.courses.find(x => x.id === id), mine = c && record(id);
+  if (!c) throw new Error('없는 과목입니다.');
+  if (!what) return {...c, attempts: mine};
+  if (what === 'attempts' && method === 'DELETE') { memory[id] = {}; keep(id); return {}; }
+  if (what === 'attempts') {
+    const {qid, answer, override} = JSON.parse(opts.body), q = okq(c).find(x => x.qid === qid), n = norm(answer);
+    mine[qid] = {qid, answer: answer.trim(), override: !!override, correct: !!override || !!n && [q.answer, ...(q.aliases || [])].some(a => norm(a) === n)};
+    keep(id); return mine[qid];
+  }
+  if (what === 'weakness') {
+    const groups = {};
+    for (const l of c.lectures) for (const q of l[l.shown]) {
+      const a = mine[q.qid]; if (!a || q.fail || q.doubt) continue;
+      const k = l.analysis.concepts.find(x => x.name === q.concept) || {};
+      const g = groups[l.id + '|' + q.concept] ||= {lecture: l.id, concept: q.concept, explanation: k.explanation || '', page: k.fail ? null : k.page, tried: 0, wrong: 0, missed: []};
+      g.tried++; if (!a.correct) { g.wrong++; g.missed.push({qid: q.qid, stem: q.stem, answer: q.answer, mine: a.answer, page: q.page, evidence: q.evidence}); }
+    }
+    const all = Object.values(groups), sum = k => all.reduce((n, g) => n + g[k], 0);
+    return {tried: sum('tried'), correct: sum('tried') - sum('wrong'), total: okq(c).length, weak: all.filter(g => g.wrong).sort((x, y) => y.wrong - x.wrong || x.tried - y.tried)};
+  }
+  throw new Error('이 파일에서는 쓸 수 없는 기능입니다.');
+}
 async function api(path, opts) {
+  if (OFF) return offline(path, opts);
   const r = await fetch(path, opts);
   if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
   return r.json();
@@ -133,13 +171,15 @@ function courseRow(c) {
     <span>${c.tried ? `${c.tried}/${c.total} 풂 · 정답률 ${pct(c.correct, c.tried)}%` : '아직 안 풂'}</span></div>` : '';
   return `<div class="card course" data-open="${c.id}"><div class="cmain"><b>${esc(c.name)}</b>${st}
   <div style="font-size:13px;color:var(--sub)">${info}</div></div>${prog}
-  <div class="row">${c.status === 'running' ? '' : `<button class="b del" data-ren="${c.id}" data-name="${esc(c.name)}">이름 바꾸기</button>
+  <div class="row">${c.status === 'running' || OFF ? '' : `<button class="b del" data-ren="${c.id}" data-name="${esc(c.name)}">이름 바꾸기</button>
   <button class="b del" data-del="${c.id}" data-name="${esc(c.name)}">삭제</button>`}</div></div>`;
 }
 function home() {
   const lec = files.filter(x => !x.exam).length, ex = files.some(x => x.exam);
   return `<h2>내 과목 <small>${courses.length ? '과목을 누르면 이어서 공부합니다' : ''}</small></h2>
   ${courses.length ? courses.map(courseRow).join('') : '<div class="wait">아직 과목이 없습니다. 아래에 강의자료를 올려 첫 과목을 만드세요.</div>'}
+  ${OFF ? `<div class="note">보기와 문제 풀이용 파일입니다(${esc(OFF.made)} 기준). 풀이 기록은 이 브라우저에만 저장됩니다. 새 자료 분석과 AI 조언은 원래 프로그램에서 할 수 있습니다.</div>` : `
+  ${courses.some(c => c.status === 'done') ? '<div class="row"><a class="b" href="/api/export" download>웹 파일로 저장</a><span style="font-size:13px;color:var(--sub)">위 과목을 파일 하나에 담습니다. 다른 컴퓨터에서 설치 없이 더블클릭으로 열립니다.</span></div>' : ''}
   <h2>새 과목 만들기 <small>과목마다 자료, 문제, 풀이 기록, 약점 진단이 따로 관리됩니다</small></h2>
   <div class="drop" id="drop"><b>이 과목의 강의자료를 여기에 끌어다 놓기</b><span>PDF, PPTX · 여러 파일 가능 · 기출 시험지를 함께 올리면 출제 방식을 반영하고 적중률까지 측정합니다</span></div>
   ${files.length ? `<div class="chips">${files.map((x, i) => `<span class="chip ${x.exam ? 'exam' : ''}" data-chip="${i}" title="눌러서 기출/강의 전환">${x.exam ? '기출 · ' : ''}${esc(x.file.name)}</span>`).join('')}</div>
@@ -149,7 +189,7 @@ function home() {
   <label style="font-size:14px;color:var(--sub)"><input type="checkbox" id="reuse"> 저장된 AI 응답 재사용</label></div>
   <p style="font-size:13px;color:var(--sub)">노란색이 기출 시험지입니다. 잘못 골랐으면 파일 이름을 눌러 바꾸세요. 기출은 없어도 됩니다.</p>
   <details class="card" ${upStyle ? 'open' : ''}><summary>개념 정리 프롬프트 설정 <small style="color:var(--sub)">(선택) 비워 두면 개념을 설명과 예시로 정리하고, 중요한 것을 자세히 씁니다</small></summary>${styleBox('up', upStyle)}</details>` : ''}
-  ${uploadError ? `<div class="err">${esc(uploadError)}</div>` : ''}
+  ${uploadError ? `<div class="err">${esc(uploadError)}</div>` : ''}`}
   <details style="margin-top:22px"><summary>AI를 믿을 수 있게 하는 장치 3가지</summary>
   <div class="three" style="margin-top:12px">
     <div class="card"><b>1. 근거 대조</b><br>정리와 문제마다 AI가 쪽 번호와 원문 구절을 적어 냅니다. 프로그램이 그 쪽을 열어 구절과 정답이 실제로 있는지 확인하고, 없으면 버립니다.</div>
@@ -159,12 +199,12 @@ function home() {
 }
 
 /* ---------- 개념 정리 ---------- */
-const restyling = () => C.status === 'running' && /다시/.test((C.progress || {}).message || '');
-const waiting = () => C.status !== 'running' ? '' : restyling() ? '' : `<div class="wait">나머지 강의를 분석하는 중입니다. 끝나는 대로 여기에 추가됩니다.</div>`;
+const restyling = () => C.status === 'running' && C.rework === 'restyle_error';
+const waiting = () => C.status !== 'running' || C.rework ? '' : `<div class="wait">나머지 강의를 분석하는 중입니다. 끝나는 대로 여기에 추가됩니다.</div>`;
 function styleBox(where, text) {
   return `<div class="chips" style="margin:10px 0 8px">${['기본', ...Object.keys(presets)].map(k => `<span class="chip" data-preset="${esc(k)}" data-where="${where}">${esc(k)}</span>`).join('')}</div>
   <textarea id="style-${where}" rows="2" maxlength="500" placeholder="프롬프트를 직접 적어도 됩니다. 예: 시험에 나올 정의 위주로 짧게, 헷갈리기 쉬운 개념은 서로 비교해서">${esc(text)}</textarea>
-  <p style="font-size:13px;color:var(--sub);margin:6px 0 0">적은 프롬프트는 정리 방식에만 반영됩니다. 근거 쪽을 붙이고 원문과 대조하는 검증은 어떤 방식이든 그대로 합니다. 수업 중에 말로만 강조한 내용은 자료에 적혀 있지 않으면 반영할 수 없습니다.</p>`;
+  <p style="font-size:13px;color:var(--sub);margin:6px 0 0">적은 프롬프트는 정리 방식에만 반영됩니다. 원문과 대조하는 검증은 어떤 방식이든 그대로 하고, 결과는 검증 탭에 나옵니다. 수업 중에 말로만 강조한 내용은 자료에 적혀 있지 않으면 반영할 수 없습니다.</p>`;
 }
 function stylePanel() {
   if (reStyle === null) reStyle = C.style || '';
@@ -173,18 +213,16 @@ function stylePanel() {
   ${styleBox('re', reStyle)}
   <div class="row" style="margin-top:10px"><button class="p" id="restyle" ${C.status !== 'done' || styleBusy ? 'disabled' : ''}>${restyling() || styleBusy ? '다시 정리하는 중…' : '이 방식으로 다시 정리'}</button>
   <span style="font-size:13px;color:var(--sub)">강의 ${C.lectures.length}개를 다시 읽습니다(강의마다 AI 호출 1번). 예상문제와 풀이 기록은 그대로 둡니다.</span></div>
-  ${C.restyle_error ? `<div class="err">다시 정리하지 못했습니다. 이전 정리를 그대로 두었습니다: ${esc(C.restyle_error)}</div>` : ''}</details>`;
+  ${C.restyle_error ? `<div class="err">다시 정리하지 못한 부분이 있습니다. ${esc(C.restyle_error)}</div>` : ''}</details>`;
 }
-const IMP = {'핵심': 'warn', '참고': 'gray'};
 function concepts() {
-  return `<h2>개념 정리 <small>모든 개념에 근거 쪽을 붙이고, 인용 구절이 그 쪽에 있는지 확인했습니다</small></h2>
-  ${C.lectures.length ? stylePanel() : ''}
+  return `<h2>개념 정리 <small>올린 자료에서 확인된 내용만 담았습니다</small></h2>
+  ${C.lectures.length && !OFF ? stylePanel() : ''}
   ${C.lectures.map(l => `<div class="card"><b style="font-size:18px">${esc(l.analysis.title || l.id)}</b>
   <span class="badge gray">${esc(l.id)} · ${l.pages}쪽</span>
   <ul>${(l.analysis.summary || []).map(s => `<li>${esc(s)}</li>`).join('')}</ul>
-  <table><tr><th>개념</th><th>설명</th><th>근거</th></tr>${l.analysis.concepts.map(c => `<tr><td style="min-width:150px"><b>${esc(c.name)}</b>${c.importance && c.importance !== '보통' ? `<br><span class="badge ${IMP[c.importance]}">${esc(c.importance)}</span>` : ''}</td>
-  <td class="imp-${c.importance === '핵심' ? 'key' : c.importance === '참고' ? 'ref' : 'mid'}">${esc(c.explanation)}${(c.details || []).length ? `<ul class="det">${c.details.map(d => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}${c.example ? `<div class="src"><b>예</b> ${esc(c.example)}</div>` : ''}</td>
-  <td>${c.fail ? `<span class="badge bad" title="${esc(c.fail)}">미확인</span>` : `<span class="badge ok">p.${esc(c.page)} 확인</span>`}</td></tr>`).join('')}</table></div>`).join('')}${waiting()}`;
+  <table><tr><th>개념</th><th>설명</th></tr>${l.analysis.concepts.map(c => `<tr><td style="min-width:150px"><b>${esc(c.name)}</b></td>
+  <td>${esc(c.explanation)}${(c.details || []).length ? `<ul class="det">${c.details.map(d => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}${c.example ? `<div class="src"><b>예</b> ${esc(c.example)}</div>` : ''}</td></tr>`).join('')}</table></div>`).join('')}${waiting()}`;
 }
 
 /* ---------- 예상문제 ---------- */
@@ -192,8 +230,10 @@ function qcard(q) {
   const a = C.attempts[q.qid];
   return `<div class="card" data-q="${q.qid}"><span class="badge">${esc(q.type)}</span>${q.level==="advanced"?'<span class="badge">심화</span>':""}<span class="badge gray">${esc(q.concept)}</span>
   <div class="stem">${esc(q.stem)}</div>
-  <div class="row"><input type="text" placeholder="답 입력 후 Enter" value="${a ? esc(a.answer) : ''}"><button class="b" data-act="check">확인</button>
-  ${a ? `<span class="res ${a.correct ? 'ok' : 'bad'}">${a.correct ? '정답' : '오답'}</span>${a.correct ? '' : '<button class="b" data-act="override" title="표기만 달라서 틀렸을 때">내 답도 정답으로</button>'}` : ''}</div>
+  ${form === 'choice' && q.choices ? `<div class="opts">${q.choices.map((c, i) => `<button data-pick="${i}" class="${!a ? '' : c === q.answer ? 'right' : c === a.answer ? 'wrong' : ''}">${i + 1}. ${esc(c)}</button>`).join('')}</div>
+  ${a ? `<div class="row" style="margin-top:8px"><span class="res ${a.correct ? 'ok' : 'bad'}">${a.correct ? '정답' : '오답'}</span></div>` : ''}` :
+  `<div class="row"><input type="text" placeholder="답 입력 후 Enter" value="${a ? esc(a.answer) : ''}"><button class="b" data-act="check">확인</button>
+  ${a ? `<span class="res ${a.correct ? 'ok' : 'bad'}">${a.correct ? '정답' : '오답'}</span>${a.correct ? '' : '<button class="b" data-act="override" title="표기만 달라서 틀렸을 때">내 답도 정답으로</button>'}` : ''}</div>`}
   ${a ? `<div style="margin-top:8px"><b>정답: ${esc(q.answer)}</b>${(q.aliases || []).length ? ` <small>(${q.aliases.map(esc).join(', ')})</small>` : ''}
   <div class="src">${esc(q.lecture)} p.${esc(q.page)}: “${esc(q.evidence)}”</div></div>` : ''}</div>`;
 }
@@ -202,17 +242,22 @@ function qstat() {
   return `검증을 통과한 ${all.length}문항 · 푼 문제 ${tried.length}개 · 정답 ${tried.filter(q => C.attempts[q.qid].correct).length}개`;
 }
 function quiz() {
-  const all = usable(), st = q => C.attempts[q.qid];
-  const list = all.filter(q => (!flt.lec || q.lecture === flt.lec) && (flt.state === 'new' ? !st(q) : flt.state === 'wrong' ? st(q) && !st(q).correct : true));
+  const all = usable(), st = q => C.attempts[q.qid], mc = form === 'choice', none = all.filter(q => !q.choices).length;
+  const list = all.filter(q => (!mc || q.choices) && (!flt.lec || q.lecture === flt.lec) && (flt.state === 'new' ? !st(q) : flt.state === 'wrong' ? st(q) && !st(q).correct : true));
   return `<h2>예상문제 <small id="qstat">${qstat()}</small></h2>
   <div class="row" style="margin-bottom:12px">
+  <span class="seg"><button data-form="short" class="${mc ? '' : 'on'}">주관식</button><button data-form="choice" class="${mc ? 'on' : ''}">객관식 (4지선다)</button></span>
   <select id="flec"><option value="">전체 강의</option>${C.lectures.map(l => `<option ${flt.lec === l.id ? 'selected' : ''}>${esc(l.id)}</option>`).join('')}</select>
   <select id="fstate"><option value="">전체</option><option value="new" ${flt.state === 'new' ? 'selected' : ''}>안 푼 문제</option><option value="wrong" ${flt.state === 'wrong' ? 'selected' : ''}>틀린 문제</option></select>
   <span style="color:var(--sub);font-size:14px">${list.length}문항</span></div>
+  ${!mc ? '' : C.rework === 'choices_error' ? '<div class="wait">객관식 보기를 만드는 중입니다. 강의가 끝나는 대로 아래에 추가됩니다.</div>' :
+    none ? `<div class="card row"><span style="flex:1;font-size:14px;color:var(--sub)">${none === all.length ? '이 과목에는 아직 객관식 보기가 없습니다.' : `${none}문항은 맞는 보기가 하나로 정해지지 않아 주관식에서만 나옵니다.`}</span>
+    ${OFF ? '' : `<button class="${none === all.length ? 'p' : 'b'}" id="mkchoices" ${C.status !== 'done' ? 'disabled' : ''}>${none === all.length ? '객관식 보기 만들기' : '다시 만들어 보기'}</button>`}</div>` : ''}
+  ${mc && C.choices_error ? `<div class="err">객관식 보기를 다 만들지 못했습니다: ${esc(C.choices_error)}</div>` : ''}
   ${list.map(qcard).join('') || '<div class="wait">해당하는 문제가 없습니다.</div>'}${waiting()}`;
 }
-async function attempt(card, override) {
-  const qid = card.dataset.q, answer = card.querySelector('input').value;
+async function attempt(card, override, picked) {
+  const qid = card.dataset.q, answer = picked ?? card.querySelector('input').value;
   try {
     C.attempts[qid] = await api(`/api/courses/${C.id}/attempts`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({qid, answer, override})});
     W = null; advice = null;
@@ -223,6 +268,7 @@ async function attempt(card, override) {
 
 /* ---------- 약점 진단 ---------- */
 function manage() {
+  if (OFF) return W && W.tried ? '<div class="card" style="margin-top:18px"><button class="b del" id="reset">풀이 기록 지우기</button></div>' : '';
   return `<div class="card" style="margin-top:18px"><b>과목 관리</b>
   <p style="margin:6px 0 10px;color:var(--sub)">풀이 기록만 지우면 문제는 그대로 두고 처음부터 다시 풀 수 있습니다. 과목 삭제는 올린 파일과 분석 결과까지 모두 지웁니다.</p>
   <div class="row">${W && W.tried ? '<button class="b del" id="reset">풀이 기록 지우기</button>' : ''}
@@ -238,7 +284,7 @@ function weak() {
     <div class="card kpi"><span>정답률</span><b>${pct(W.correct, W.tried)}%</b><small>${W.correct}개 정답</small></div>
     <div class="card kpi"><span>보완이 필요한 개념</span><b>${W.weak.length}개</b><small>틀린 문제가 있는 개념</small></div>
   </div>
-  ${W.weak.length ? `<div class="row" style="margin:6px 0 14px"><button class="p" id="advise" ${adviceBusy ? 'disabled' : ''}>${adviceBusy ? 'AI가 분석하는 중…' : 'AI 학습 조언 받기'}</button>
+  ${W.weak.length ? `<div class="row" style="margin:6px 0 14px">${OFF ? '' : `<button class="p" id="advise" ${adviceBusy ? 'disabled' : ''}>${adviceBusy ? 'AI가 분석하는 중…' : 'AI 학습 조언 받기'}</button>`}
   <button class="b" id="retry">틀린 문제 다시 풀기</button></div>` : '<div class="card">틀린 문제가 없습니다.</div>'}
   ${adviceError ? `<div class="err">${esc(adviceError)}</div>` : ''}
   ${advice ? `<div class="card"><b>AI 총평</b><p style="margin:6px 0 0">${esc(advice.overall)}</p></div>
@@ -272,11 +318,18 @@ function stats(c) {
 }
 function verify() {
   const cs = C.lectures.flatMap(l => l.analysis.concepts), qs = shown();
+  const ck = C.lectures.map(l => l.analysis).filter(a => a.checked), dr = ck.flatMap(a => a.dropped);
   const grounded = qs.filter(q => !q.fail), ok = grounded.filter(q => !q.doubt), out = qs.filter(q => q.fail || q.doubt), E = C.eval;
   return `<h2>검증 <small>${C.status === 'running' ? '지금까지 끝난 강의 기준' : '전체 결과'}</small></h2>
   <div class="card"><b>1. 근거 대조</b> <span class="badge gray">코드로 확인, AI 사용 안 함</span>
   <p style="margin:6px 0">AI가 적어 낸 쪽을 열어 인용 구절과 정답이 원문에 있는지 대조합니다. 지어낸 내용을 거르는 단계입니다.</p>
-  ${bar('개념 정리', cs.filter(c => !c.fail).length, cs.length)}${bar('예상문제', grounded.length, qs.length)}</div>
+  ${ck.length ? '' : bar('개념 정리', cs.filter(c => !c.fail).length, cs.length)}${bar('예상문제', grounded.length, qs.length)}</div>
+  ${ck.length ? `<div class="card"><b>개념 정리: 자료에 있는 내용만 남기기</b> <span class="badge gray">코드로 대조 + 별도 AI 호출</span>
+  <p style="margin:6px 0">인용 구절이 원문에 없는 개념, 자료에 없는 숫자나 영어 낱말이 든 문장, 다른 AI 호출이 자료에서 찾지 못한 문장을 뺍니다. 개념 정리 탭에는 통과한 것만 나옵니다.</p>
+  ${bar('자료에서 확인된 문장', ck.reduce((n, a) => n + a.checked.kept, 0), ck.reduce((n, a) => n + a.checked.total, 0))}
+  ${ck.some(a => a.unchecked) ? '<div class="note">일부 강의는 AI 서버 문제로 문장별 확인을 하지 못해 코드 대조만 했습니다: ' + C.lectures.filter(l => l.analysis.unchecked).map(l => esc(l.id)).join(', ') + '</div>' : ''}
+  <details><summary>뺀 내용 ${dr.length}개와 이유 보기</summary><table><tr><th>개념</th><th>뺀 문장</th><th>이유</th></tr>
+  ${dr.map(d => `<tr><td>${esc(d.name)}</td><td>${esc(d.text)}</td><td><span class="badge warn">${esc(d.reason)}</span></td></tr>`).join('')}</table></details></div>` : ''}
   <div class="card"><b>2. 교차 풀이</b> <span class="badge gray">별도 AI 호출 + 코드로 답 비교</span>
   <p style="margin:6px 0">근거 대조를 통과한 문제를 다른 호출이 자료만 보고 다시 풉니다. 같은 답이 나온 문제만 남깁니다. 답이 여러 개 가능하거나 정답이 틀린 문제를 거르는 단계입니다.</p>
   ${bar('같은 답이 나온 문제', ok.length, grounded.length)}
@@ -288,7 +341,7 @@ function verify() {
   ${bar('A. 강의자료만', E.A.held.hits, E.A.held.total)}${bar('B. 강의자료 + 기출 분석', E.B.held.hits, E.B.held.total, 'b2')}
   ${C.compare ? stats(C.compare) : ''}
   <p style="margin:6px 0;font-size:14px;color:var(--sub)">AI 채점자만 믿었다면 A ${E.A.held.judge_hits}칸, B ${E.B.held.judge_hits}칸으로 셌을 것입니다. 차이 나는 만큼이 채점자의 오판입니다.</p>
-  <a href="/api/courses/${C.id}/report#3" target="_blank">문항별 판정 내역 보기 →</a></div>
+  ${OFF ? '' : `<a href="/api/courses/${C.id}/report#3" target="_blank">문항별 판정 내역 보기 →</a>`}</div>
   <div class="note">방식마다 한 번만 실행한 결과입니다. 같은 자료로 다시 돌리면 문제가 달라져 적중 수도 달라집니다.</div>`
   : C.status === 'running' && C.has_exam ? '<div class="wait">기출 적중률은 모든 강의가 끝난 뒤 계산됩니다.</div>'
   : '<div class="card"><b>3. 기출 적중률과 A/B 비교</b><p style="margin:6px 0;color:var(--sub)">기출 시험지를 함께 올리면 측정합니다. 이 과목은 기출 없이 분석했습니다.</p></div>'}
@@ -325,7 +378,7 @@ async function refresh() {
       if (!C || C.id !== cid) { W = null; advice = null; reStyle = null; flt = {lec: '', state: ''}; }
       C = fresh; tab = views[t] && t !== 'home' ? t : 'concepts';
       // 내용이 달라졌을 때만 다시 그린다 (입력 중인 답이 지워지지 않게)
-      const key = [cid, tab, C.lectures.length, C.status].join('/');
+      const key = [cid, tab, C.lectures.length, C.status, tab === 'quiz' && form === 'choice' && C.rework ? C.progress.done : ''].join('/');
       if (key !== lastKey) { lastKey = key; render(); } else renderTop();
       if (C.status === 'running') timer = setTimeout(refresh, 2000);
       return;
@@ -339,9 +392,12 @@ function renderTop() {
   $('prog').innerHTML = p ? `<div class="prog"><div><b>분석 중 ${p.done}/${p.total}</b><div class="track"><i style="width:${pct(p.done, p.total)}%"></i></div><span>${esc(p.message)}</span></div></div>` : '';
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-preset],#restyle,[data-ren],[data-del],[data-tab],[data-open],[data-chip],[data-act],#drop,#go,#clear,#advise,#retry,#reset');
+  const t = e.target.closest('[data-form],[data-pick],#mkchoices,[data-preset],#restyle,[data-ren],[data-del],[data-tab],[data-open],[data-chip],[data-act],#drop,#go,#clear,#advise,#retry,#reset');
   if (!t) return;
-  if (t.dataset.preset) {
+  if (t.dataset.form) { form = t.dataset.form; try { localStorage.setItem('form', form); } catch (e) {} render(); }
+  else if (t.dataset.pick) { const card = t.closest('[data-q]'); attempt(card, false, usable().find(q => q.qid === card.dataset.q).choices[t.dataset.pick]); }
+  else if (t.id === 'mkchoices') { t.disabled = true; api(`/api/courses/${C.id}/choices`, {method: 'POST'}).catch(err => alert(err.message)).then(() => { lastKey = ''; return refresh(); }); }
+  else if (t.dataset.preset) {
     const text = presets[t.dataset.preset] || '';
     if (t.dataset.where === 'up') upStyle = text; else reStyle = text;
     $('style-' + t.dataset.where).value = text;
@@ -384,7 +440,7 @@ document.addEventListener('change', e => {
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-q] input')) attempt(e.target.closest('[data-q]'), false); });
 document.addEventListener('dragover', e => { e.preventDefault(); const d = $('drop'); if (d) d.classList.add('over'); });
 document.addEventListener('dragleave', e => { const d = $('drop'); if (d && !e.relatedTarget) d.classList.remove('over'); });
-document.addEventListener('drop', e => { e.preventDefault(); if (tab !== 'home') location.hash = ''; addFiles(e.dataTransfer.files); });
+document.addEventListener('drop', e => { e.preventDefault(); if (OFF) return; if (tab !== 'home') location.hash = ''; addFiles(e.dataTransfer.files); });
 window.addEventListener('hashchange', refresh);
 api('/api/presets').then(p => { presets = p; lastKey = ''; render(); }).catch(() => {});
 refresh();

@@ -28,7 +28,8 @@ def make_course(data: Path) -> None:
                       "analysis": {"title": "신경망 기초", "summary": ["요약"], "concepts": [
                           {"name": "정규화", "explanation": "입력 크기를 맞춘다", "page": 1, "evidence": "e", "fail": None},
                           {"name": "Flatten", "explanation": "펼친다", "page": 2, "evidence": "e", "fail": "근거 없음"}]},
-                      "A": [question(0, "입력값은 ____ 로 맞춘다", "정규화", "정규화"),
+                      "A": [question(0, "입력값은 ____ 로 맞춘다", "정규화", "정규화",
+                                     choices=["평균화", "정규화", "이진화", "증강"]),
                             question(1, "layers.____() 로 펼친다", "Flatten", "Flatten", aliases=["플랫튼"],
                                      type="코드·명령어 빈칸"),
                             question(2, "모호한 ____", "x", "정규화", doubt="다시 풀었을 때 다른 답이 나옴"),
@@ -77,6 +78,9 @@ async def scenario(data: Path) -> None:
         assert none == []  # 조건에 맞는 문제가 없으면 빈 목록
         _, err = await call(s, "get_questions", course_id=CID, level="hard")
         assert "level" in err
+        assert "choices" not in qs[0]  # 주관식이 기본
+        mc, _ = await call(s, "get_questions", course_id=CID, form="choice")
+        assert [q["question_id"] for q in mc] == ["0-A-0"] and len(mc[0]["choices"]) == 4  # 보기가 있는 문제만
 
         r, _ = await call(s, "submit_answer", course_id=CID, question_id="0-A-0", answer="표준화")
         assert r["correct"] is False and r["correct_answer"] == "정규화" and r["source"] == "1주차 p.1"

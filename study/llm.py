@@ -94,7 +94,7 @@ def ask_json(system: str, user: str, tag: str) -> dict:
     if path.exists() and not FRESH:
         return saved_copy("cached")
     # 저장본이 있으면 오래 재시도하지 않고, 다른 제공자로 넘기지도 않고 저장본으로 대신한다
-    tries = 2 if path.exists() else 4
+    tries = 2 if path.exists() else 6
     errors = []
     for name, base, key_env, model_env, default, json_mode in PROVIDERS[:1] if path.exists() else PROVIDERS:
         key = os.environ.get(key_env, "").strip()
@@ -106,7 +106,7 @@ def ask_json(system: str, user: str, tag: str) -> dict:
                                                 {"role": "user", "content": user}]}
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-        for attempt in range(tries):
+        for attempt in range(tries if name == "gemini" else 1):  # 예비 제공자는 느려서 한 번만
             try:
                 if name == "gemini":
                     _wait_turn()
@@ -126,7 +126,7 @@ def ask_json(system: str, user: str, tag: str) -> dict:
                     errors.append(f"{name}: HTTP {r.status_code} {r.text[:150]}")
                     if r.status_code < 500:
                         break
-                    time.sleep((5, 15, 30, 30)[min(attempt, 3)])  # 서버 혼잡은 조금 기다리면 풀리는 경우가 많다
+                    time.sleep((5, 15, 30, 45, 60)[min(attempt, 4)])  # 서버 혼잡은 조금 기다리면 풀리는 경우가 많다
                     continue
                 body = r.json()
                 data = _parse(body["choices"][0]["message"]["content"])

@@ -9,6 +9,7 @@ import shutil
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -60,9 +61,10 @@ def load(cid: str) -> dict:
     if not path.exists():
         raise NotFound("없는 과목입니다. list_courses로 과목 id를 확인하세요.")
     course = json.loads(path.read_text("utf-8"))
-    if course["status"] == "running" and course.get("restyling") and time.time() - path.stat().st_mtime > STALE:
-        # 개념 정리만 다시 만들다 멈춘 경우: 이전 정리와 문제는 그대로 있으므로 쓸 수 있는 과목이다
-        course.update(status="done", restyling=False, restyle_error="다시 정리가 중간에 멈췄습니다. 이전 정리를 그대로 두었습니다.")
+    if course["status"] == "running" and course.get("rework") and time.time() - path.stat().st_mtime > STALE:
+        # 일부만 다시 만들다 멈춘 경우: 이전 정리와 문제는 그대로 있으므로 쓸 수 있는 과목이다
+        course[course["rework"]] = "작업이 중간에 멈췄습니다. 이전 내용을 그대로 두었습니다."
+        course.update(status="done", rework=None)
     if course["status"] == "running" and time.time() - path.stat().st_mtime > STALE:
         course.update(status="error", error="분석이 중간에 멈췄습니다. 과목을 지우고 다시 올려 주세요.")
     return course
@@ -168,60 +170,44 @@ def _analyze(course: dict, exam_path: Path | None, fresh: bool) -> None:
             LIVE.pop(cid, None)
 
 
-def restyle(cid: str, style: str, wait: bool = False) -> str:
-    """개념 정리만 새 방식으로 다시 만든다. 문제와 풀이 기록은 그대로 둔다.
+STEP = threading.Lock()
 
-    강의마다 LLM을 한 번씩 부르고, 새 개념도 근거 대조를 다시 거친다. 문제에 붙은 개념 이름이
-    새 목록에 없으면 같은 쪽의 개념으로 다시 잇는다. 도중에 실패하면 원래 정리를 그대로 둔다.
-    """
+
+def _rework(cid: str, message: str, error_key: str, job, wait: bool) -> str:
+    """분석이 끝난 과목의 일부만 뒤에서 다시 만든다. job(course, sources, step)이 실패해도 과목은 쓰던 그대로 남는다."""
     course = load(cid)
     if course["status"] != "done":
-        raise Busy("분석이 끝난 과목만 다시 정리할 수 있습니다.")
+        raise Busy("분석이 끝난 과목만 다시 만들 수 있습니다.")
     texts_path = course_dir(cid) / "texts.json"
     if not texts_path.is_file():
-        raise StudyError("이 과목은 원문이 남아 있지 않아 다시 정리할 수 없습니다. 자료를 다시 올려 주세요.")
+        raise StudyError("이 과목은 원문이 남아 있지 않아 다시 만들 수 없습니다. 자료를 다시 올려 주세요.")
     if not RUN.acquire(blocking=False):
         raise Busy("다른 과목을 분석하는 중입니다. 끝난 뒤 다시 시도해 주세요.")
-    style = generate.clean_style(style)
-    texts = json.loads(texts_path.read_text("utf-8"))
-    lectures = course["lectures"]
-    course.update(status="running", restyling=True, restyle_error=None,
-                  progress={"done": 0, "total": len(lectures), "message": "개념 정리를 다시 만드는 중"})
+    total, finished = len(course["lectures"]), 0
+    course.update(status="running", rework=error_key, progress={"done": 0, "total": total, "message": message})
+    course[error_key] = None
     LIVE[cid] = course
     _save(course)
+
+    def step(text: str) -> None:
+        nonlocal finished
+        with STEP:
+            finished += 1
+            course["progress"] = {"done": finished, "total": total, "message": text}
+            _save(course)
 
     def work() -> None:
         try:
             llm.FRESH = True
-            fresh = []
-            for i, lec in enumerate(lectures):
-                pages = [{"n": int(n), "text": t} for n, t in texts.get(lec["id"], {}).items()]
-                source = {"id": lec["id"], "pages": pages}
-                analysis = generate.analyze(source, style)
-                concepts = generate.tidy_concepts(analysis, style)
-                if not concepts:
-                    raise StudyError(f"{lec['id']}: 개념을 만들지 못했습니다.")
-                for c in concepts:
-                    c["fail"] = evaluate.ground(c, source, need_answer=False)
-                fresh.append(analysis)
-                course["progress"] = {"done": i + 1, "total": len(lectures), "message": f"다시 정리 완료: {lec['id']}"}
-                _save(course)
-            for lec, analysis in zip(lectures, fresh):  # 전부 성공한 뒤에만 바꾼다
-                lec["analysis"] = analysis
-                names = [c["name"] for c in analysis["concepts"]]
-                for v in ("A", "B"):
-                    for q in lec.get(v) or []:
-                        if q.get("concept") not in names:  # 같은 쪽, 없으면 가장 가까운 쪽의 개념으로 잇는다
-                            near = [c for c in analysis["concepts"] if isinstance(c.get("page"), int) and isinstance(q.get("page"), int)]
-                            q["concept"] = min(near, key=lambda c: abs(c["page"] - q["page"]))["name"] if near else "기타"
-            every = [c for lec in lectures for c in lec["analysis"]["concepts"]]
-            course["style"] = style
-            course.setdefault("meta", {}).update(concepts=len(every), concepts_passed=sum(not c["fail"] for c in every))
+            texts = json.loads(texts_path.read_text("utf-8"))
+            sources = [{"id": lec["id"], "pages": [{"n": int(n), "text": t} for n, t in texts.get(lec["id"], {}).items()]}
+                       for lec in course["lectures"]]
+            job(course, sources, step)
         except Exception as e:
-            course["restyle_error"] = str(e)[:300]
+            course[error_key] = str(e)[:300]
         finally:
             llm.FRESH = False
-            course.update(status="done", restyling=False)
+            course.update(status="done", rework=None)
             _save(course)
             LIVE.pop(cid, None)
             RUN.release()
@@ -231,6 +217,73 @@ def restyle(cid: str, style: str, wait: bool = False) -> str:
     if wait:
         worker.join()
     return cid
+
+
+def relink(lec: dict) -> None:
+    """문제에 붙은 개념 이름이 정리에 없으면 같은 쪽, 없으면 가장 가까운 쪽의 개념으로 잇는다."""
+    concepts = lec["analysis"]["concepts"]
+    names = {c["name"] for c in concepts}
+    for v in ("A", "B"):
+        for q in lec.get(v) or []:
+            if q.get("concept") not in names:
+                near = concepts if isinstance(q.get("page"), int) else []
+                q["concept"] = min(near, key=lambda c: abs(c["page"] - q["page"]))["name"] if near else "기타"
+
+
+def restyle(cid: str, style: str, wait: bool = False) -> str:
+    """개념 정리만 새 방식으로 다시 만든다. 문제와 풀이 기록은 그대로 둔다.
+
+    강의마다 LLM을 한 번씩 부르고, 새 개념도 근거 대조를 다시 거친다. 문제에 붙은 개념 이름이
+    새 목록에 없으면 같은 쪽의 개념으로 다시 잇는다. 실패한 강의는 원래 정리를 그대로 둔다.
+    """
+    style = generate.clean_style(style)
+
+    def job(course: dict, sources: list[dict], step) -> None:
+        failed = []
+
+        def one(source: dict) -> dict | None:
+            try:
+                analysis = generate.summarize(source, style)
+                if not analysis["concepts"]:
+                    raise StudyError("개념을 만들지 못했습니다.")
+            except Exception as e:
+                llm.log.warning("다시 정리 실패 [%s] %s", source["id"], e)
+                failed.append(source["id"])
+                step(f"다시 정리 실패: {source['id']}")
+                return None
+            step(f"다시 정리 완료: {source['id']}")
+            return analysis
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            fresh = list(pool.map(one, sources))
+        if not any(fresh):
+            raise StudyError("AI 서버가 응답하지 않습니다. 잠시 뒤 다시 시도해 주세요.")
+        for lec, analysis in zip(course["lectures"], fresh):
+            if not analysis:  # 실패한 강의는 이전 정리를 그대로 둔다
+                continue
+            lec["analysis"] = analysis
+            relink(lec)
+        if failed:
+            course["restyle_error"] = f"강의 {len(failed)}개는 AI 응답을 받지 못해 이전 정리를 두었습니다: {', '.join(failed)}"
+        every = [c for lec in course["lectures"] for c in lec["analysis"]["concepts"]]
+        course["style"] = style
+        course.setdefault("meta", {}).update(concepts=len(every), concepts_passed=sum(not c["fail"] for c in every))
+
+    return _rework(cid, "개념 정리를 다시 만드는 중", "restyle_error", job, wait)
+
+
+def make_choices(cid: str, wait: bool = False) -> str:
+    """보기가 없는 문제에 4지선다 보기를 만들어 붙인다. 문제, 정답, 풀이 기록은 바꾸지 않는다."""
+    def job(course: dict, sources: list[dict], step) -> None:
+        def one(lec: dict, source: dict) -> None:
+            generate.add_choices(source, [q for q in lec[lec["shown"]]
+                                          if not q["fail"] and not q["doubt"] and not q.get("choices")])
+            step(f"객관식 보기 완료: {source['id']}")
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(one, course["lectures"], sources))
+
+    return _rework(cid, "객관식 보기를 만드는 중", "choices_error", job, wait)
 
 
 def rename_course(cid: str, name: str) -> str:
@@ -289,11 +342,14 @@ def attempts(cid: str) -> dict[str, dict]:
 
 
 def questions(cid: str, mode: str = "new", count: int = 5, lecture: str = "", concept: str = "",
-              level: str = "") -> list[dict]:
+              level: str = "", form: str = "short") -> list[dict]:
     """풀 문제를 고른다. mode: new(안 푼 문제), wrong(틀린 문제), all. 정답은 포함하지 않는다.
 
     level: basic(개념 위주), advanced(심화), 빈 값이면 가리지 않는다.
+    form: short(짧은 주관식), choice(4지선다). choice는 보기가 있는 문제만 고르고 choices를 함께 준다.
     """
+    if form not in ("short", "choice"):
+        raise StudyError("form은 short, choice 중 하나입니다.")
     if mode not in ("new", "wrong", "all"):
         raise StudyError("mode는 new, wrong, all 중 하나입니다.")
     if level not in ("", "basic", "advanced"):
@@ -306,10 +362,11 @@ def questions(cid: str, mode: str = "new", count: int = 5, lecture: str = "", co
             continue
         if mode == "new" and a or mode == "wrong" and (not a or a["correct"]):
             continue
-        if level and generate.level_of(q) != level:
+        if level and generate.level_of(q) != level or form == "choice" and not q.get("choices"):
             continue
         picked.append({"question_id": q["qid"], "type": q["type"], "level": generate.level_of(q), "lecture": q["lecture"],
-                       "concept": q["concept"], "question": q["stem"]})
+                       "concept": q["concept"], "question": q["stem"],
+                       **({"choices": q["choices"]} if form == "choice" else {})})
     return picked[:max(1, min(int(count), 30))]
 
 

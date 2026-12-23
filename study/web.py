@@ -12,10 +12,10 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from . import generate, service
+from . import export, generate, service
 
 STATIC = Path(__file__).resolve().parent / "static"
 MAX_FILE = 60 * 1024 * 1024
@@ -80,6 +80,13 @@ def get_course(cid: str) -> dict:
     return service.get_course(cid)
 
 
+@app.get("/api/export")
+def export_page() -> Response:
+    """모든 과목을 담은 HTML 파일 하나. 서버 없이 열린다."""
+    return Response(export.build(), media_type="text/html; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="study-agent.html"'})
+
+
 @app.get("/api/presets")
 def presets() -> dict:
     return generate.STYLE_PRESETS
@@ -88,6 +95,11 @@ def presets() -> dict:
 @app.post("/api/courses/{cid}/restyle")
 def restyle(cid: str, body: dict = Body(...)) -> dict:
     return {"id": service.restyle(cid, body.get("style", ""))}
+
+
+@app.post("/api/courses/{cid}/choices")
+def make_choices(cid: str) -> dict:
+    return {"id": service.make_choices(cid)}
 
 
 @app.patch("/api/courses/{cid}")

@@ -77,12 +77,13 @@ def get_concepts(course_id: str, lecture: str = "") -> list[dict]:
 
 @tool(READ)
 def get_questions(course_id: str, mode: str = "new", count: int = 5, lecture: str = "", concept: str = "",
-                  level: str = "") -> list[dict]:
+                  level: str = "", form: str = "short") -> list[dict]:
     """풀 문제를 받습니다. 정답은 들어 있지 않습니다. mode: new(안 푼 문제), wrong(틀린 문제), all.
     level: basic(개념 위주: 용어를 떠올리면 풀림), advanced(심화: 코드 채우기, 계산, 비슷한 개념 구분, 원인·방법 찾기), 비우면 가리지 않습니다.
+    form: short(짧은 주관식), choice(4지선다 객관식. choices에 보기 4개가 있고, 답은 번호가 아니라 보기 글자를 그대로 submit_answer에 냅니다).
     lecture, concept에 이름 일부를 주면 그 범위에서만 고릅니다. 검증을 통과한 문제만 나옵니다.
     조건에 맞는 문제가 없으면 빈 목록을 돌려줍니다."""
-    return service.questions(course_id, mode, count, lecture, concept, level)
+    return service.questions(course_id, mode, count, lecture, concept, level, form)
 
 
 @tool(WRITE)
