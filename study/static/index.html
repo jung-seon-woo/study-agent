@@ -52,6 +52,10 @@ button.p { font:inherit; font-weight:700; padding:9px 22px; border:0; border-rad
 button.p:hover:not(:disabled) { background:var(--head); }
 button.p:disabled { background:#b3bdd0; cursor:default; }
 .stem { white-space:pre-wrap; margin:8px 0; }
+textarea { font:inherit; width:100%; padding:9px 12px; border:1px solid var(--line); border-radius:8px; resize:vertical; }
+.chip.on { border-color:var(--acc); background:var(--acc2); color:var(--acc); }
+.det { margin:6px 0 0; padding-left:20px; } .det li { margin:2px 0; }
+td.imp-ref { font-size:14px; color:var(--sub); } td.imp-key { background:#fbfaf3; }
 .src { font-size:13px; color:var(--sub); border-left:3px solid var(--line); padding-left:10px; margin-top:8px; }
 .res { font-weight:700; } .res.ok { color:var(--ok); } .res.bad { color:var(--bad); }
 table { width:100%; border-collapse:collapse; font-size:14px; }
@@ -62,7 +66,13 @@ th { color:var(--sub); font-weight:600; white-space:nowrap; }
 .bar i.b2 { background:#8b9cc2; }
 .note { background:var(--warnbg); color:var(--warn); border-radius:10px; padding:12px 16px; font-size:14px; margin:12px 0; }
 .err { background:var(--badbg); color:var(--bad); border-radius:10px; padding:12px 16px; margin:12px 0; }
-.course { display:flex; justify-content:space-between; gap:12px; align-items:center; cursor:pointer; }
+.course { display:flex; justify-content:space-between; gap:16px; align-items:center; cursor:pointer; }
+.course .cmain { flex:1; min-width:0; } .course .cmain b { font-size:17px; margin-right:8px; }
+.cprog { width:230px; font-size:13px; color:var(--sub); } .cprog .track { height:6px; background:#e6eaf1; border-radius:9px; overflow:hidden; margin-bottom:3px; }
+.cprog i { display:block; height:100%; background:var(--acc); }
+#csel { font:inherit; font-size:15px; font-weight:600; background:rgba(255,255,255,.12); color:#fff; border:1px solid rgba(255,255,255,.28); border-radius:8px; padding:4px 10px; max-width:300px; cursor:pointer; }
+#csel option { color:#18212f; background:#fff; }
+@media (max-width:760px) { .course { flex-wrap:wrap; } .cprog { width:100%; } }
 .course:hover { border-color:var(--acc); }
 ul { margin:6px 0; padding-left:20px; } details summary { cursor:pointer; color:var(--acc); }
 .wait { color:var(--sub); text-align:center; padding:26px; border:1px dashed var(--line); border-radius:10px; }
@@ -73,7 +83,7 @@ ul { margin:6px 0; padding-left:20px; } details summary { cursor:pointer; color:
 </head>
 <body>
 <header><div class="top">
-<h1><a href="#">강의자료 학습 에이전트</a><small id="cname"></small></h1>
+<h1><a href="#">강의자료 학습 에이전트</a><select id="csel" title="과목 바꾸기" hidden></select></h1>
 <nav id="nav"></nav>
 </div><div id="prog"></div></header>
 <main id="main"></main>
@@ -82,8 +92,9 @@ ul { margin:6px 0; padding-left:20px; } details summary { cursor:pointer; color:
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pct = (a, b) => b ? Math.round(a * 100 / b) : 0;
-const TABS = [['home', '자료 올리기'], ['concepts', '개념 정리'], ['quiz', '예상문제'], ['weak', '약점 진단'], ['verify', '검증']];
+const TABS = [['home', '내 과목'], ['concepts', '개념 정리'], ['quiz', '예상문제'], ['weak', '약점 진단'], ['verify', '검증']];
 let courses = [], C = null, tab = 'home', files = [], timer = null, busy = false, uploadError = '';
+let presets = {}, upStyle = '', reStyle = null, styleBusy = false;
 let flt = {lec: '', state: ''}, W = null, advice = null, adviceBusy = false, adviceError = '';
 
 async function api(path, opts) {
@@ -104,46 +115,75 @@ async function upload() {
   const fd = new FormData(), lec = files.filter(x => !x.exam), ex = files.find(x => x.exam);
   lec.forEach(x => fd.append('lectures', x.file));
   if (ex) fd.append('exam', ex.file);
-  fd.append('name', $('name').value); fd.append('fresh', $('reuse').checked ? 'false' : 'true');
+  fd.append('name', $('name').value); fd.append('style', upStyle); fd.append('fresh', $('reuse').checked ? 'false' : 'true');
   busy = true; uploadError = ''; render();
-  try { const r = await api('/api/courses', {method: 'POST', body: fd}); files = []; busy = false; location.hash = r.id + '/concepts'; }
+  try { const r = await api('/api/courses', {method: 'POST', body: fd}); files = []; upStyle = ''; busy = false; location.hash = r.id + '/concepts'; }
   catch (e) { busy = false; uploadError = e.message; render(); }
+}
+function guessName() {
+  const ex = files.find(x => x.exam), m = ex && ex.file.name.match(/[(\[（]([^)\]）]{1,30})[)\]）]/);
+  if (m) return m[1].trim();  // 예: 중간시험(딥러닝)_정답.pdf → 딥러닝
+  const first = files.find(x => !x.exam);
+  return first ? first.file.name.replace(/\.[^.]+$/, '').replace(/^\d+\s*(주차|장|강|회)[-_ ]*/, '') : '';
+}
+function courseRow(c) {
+  const st = c.status === 'done' ? '' : `<span class="badge ${c.status === 'error' ? 'bad' : 'warn'}">${c.status === 'error' ? '분석 실패' : '분석 중'}</span>`;
+  const info = c.meta ? `강의 ${c.meta.lectures}개 · 문제 ${c.meta.usable}개${c.has_exam ? ' · 기출 있음' : ''}` : esc(c.created);
+  const prog = c.status === 'done' ? `<div class="cprog"><div class="track"><i style="width:${pct(c.tried, c.total)}%"></i></div>
+    <span>${c.tried ? `${c.tried}/${c.total} 풂 · 정답률 ${pct(c.correct, c.tried)}%` : '아직 안 풂'}</span></div>` : '';
+  return `<div class="card course" data-open="${c.id}"><div class="cmain"><b>${esc(c.name)}</b>${st}
+  <div style="font-size:13px;color:var(--sub)">${info}</div></div>${prog}
+  <div class="row">${c.status === 'running' ? '' : `<button class="b del" data-ren="${c.id}" data-name="${esc(c.name)}">이름 바꾸기</button>
+  <button class="b del" data-del="${c.id}" data-name="${esc(c.name)}">삭제</button>`}</div></div>`;
 }
 function home() {
   const lec = files.filter(x => !x.exam).length, ex = files.some(x => x.exam);
-  const guess = files.length ? files.find(x => !x.exam)?.file.name.replace(/\.[^.]+$/, '').replace(/^\d+주차[-_ ]*/, '') || '' : '';
-  return `<h2>자료를 올리면 정리하고, 문제를 내고, 스스로 검증합니다</h2>
-  <p class="lead">강의자료나 자격증 교재(PDF, PPTX)를 끌어다 놓으세요. 기출 시험지를 함께 올리면 출제 방식을 반영하고 적중률까지 측정합니다.</p>
-  <div class="drop" id="drop"><b>여기에 파일을 끌어다 놓기</b><span>또는 눌러서 선택 · 여러 파일 가능</span></div>
+  return `<h2>내 과목 <small>${courses.length ? '과목을 누르면 이어서 공부합니다' : ''}</small></h2>
+  ${courses.length ? courses.map(courseRow).join('') : '<div class="wait">아직 과목이 없습니다. 아래에 강의자료를 올려 첫 과목을 만드세요.</div>'}
+  <h2>새 과목 만들기 <small>과목마다 자료, 문제, 풀이 기록, 약점 진단이 따로 관리됩니다</small></h2>
+  <div class="drop" id="drop"><b>이 과목의 강의자료를 여기에 끌어다 놓기</b><span>PDF, PPTX · 여러 파일 가능 · 기출 시험지를 함께 올리면 출제 방식을 반영하고 적중률까지 측정합니다</span></div>
   ${files.length ? `<div class="chips">${files.map((x, i) => `<span class="chip ${x.exam ? 'exam' : ''}" data-chip="${i}" title="눌러서 기출/강의 전환">${x.exam ? '기출 · ' : ''}${esc(x.file.name)}</span>`).join('')}</div>
-  <div class="row"><input type="text" id="name" placeholder="과목 이름" value="${esc(guess)}" style="width:240px">
+  <div class="row"><label for="name" style="font-weight:700">과목 이름</label><input type="text" id="name" placeholder="예: 운영체제" value="${esc(guessName())}" style="width:240px">
   <button class="p" id="go" ${!lec || busy ? 'disabled' : ''}>${busy ? '올리는 중…' : `분석 시작 (강의 ${lec}개${ex ? ' + 기출' : ''})`}</button>
   <button class="b" id="clear">비우기</button>
   <label style="font-size:14px;color:var(--sub)"><input type="checkbox" id="reuse"> 저장된 AI 응답 재사용</label></div>
-  <p style="font-size:13px;color:var(--sub)">노란색이 기출 시험지입니다. 잘못 골랐으면 파일 이름을 눌러 바꾸세요. 기출은 없어도 됩니다.</p>` : ''}
+  <p style="font-size:13px;color:var(--sub)">노란색이 기출 시험지입니다. 잘못 골랐으면 파일 이름을 눌러 바꾸세요. 기출은 없어도 됩니다.</p>
+  <details class="card" ${upStyle ? 'open' : ''}><summary>개념 정리 프롬프트 설정 <small style="color:var(--sub)">(선택) 비워 두면 개념을 설명과 예시로 정리하고, 중요한 것을 자세히 씁니다</small></summary>${styleBox('up', upStyle)}</details>` : ''}
   ${uploadError ? `<div class="err">${esc(uploadError)}</div>` : ''}
-  <h2>AI를 믿을 수 있게 하는 장치</h2>
-  <div class="three">
+  <details style="margin-top:22px"><summary>AI를 믿을 수 있게 하는 장치 3가지</summary>
+  <div class="three" style="margin-top:12px">
     <div class="card"><b>1. 근거 대조</b><br>정리와 문제마다 AI가 쪽 번호와 원문 구절을 적어 냅니다. 프로그램이 그 쪽을 열어 구절과 정답이 실제로 있는지 확인하고, 없으면 버립니다.</div>
     <div class="card"><b>2. 교차 풀이</b><br>문제를 만든 것과 별개의 AI 호출이 자료만 보고 문제를 다시 풉니다. 같은 답이 나오지 않으면 모호한 문제로 보고 뺍니다.</div>
     <div class="card"><b>3. 기출 적중률과 A/B</b><br>기출이 있으면 절반을 숨겨 두고, 예상문제가 실제 시험을 얼마나 맞혔는지 셉니다. 기출 분석을 넣은 방식과 안 넣은 방식을 같은 조건으로 비교합니다.</div>
-  </div>
-  <h2>내 과목</h2>
-  ${courses.length ? courses.map(c => `<div class="card course" data-open="${c.id}"><div><b>${esc(c.name)}</b>
-  <div style="font-size:13px;color:var(--sub)">${esc(c.created)}${c.meta ? ` · 강의 ${c.meta.lectures}개 · 문제 ${c.meta.usable}개` : ''}</div></div>
-  <div class="row"><span class="badge ${c.status === 'done' ? 'ok' : c.status === 'error' ? 'bad' : 'warn'}">${c.status === 'done' ? '완료' : c.status === 'error' ? '실패' : '분석 중'}</span>
-  ${c.status === 'running' ? '' : `<button class="b del" data-del="${c.id}" data-name="${esc(c.name)}">삭제</button>`}</div></div>`).join('')
-  : '<div class="wait">아직 올린 과목이 없습니다.</div>'}`;
+  </div></details>`;
 }
 
 /* ---------- 개념 정리 ---------- */
-const waiting = () => C.status === 'running' ? `<div class="wait">나머지 강의를 분석하는 중입니다. 끝나는 대로 여기에 추가됩니다.</div>` : '';
+const restyling = () => C.status === 'running' && /다시/.test((C.progress || {}).message || '');
+const waiting = () => C.status !== 'running' ? '' : restyling() ? '' : `<div class="wait">나머지 강의를 분석하는 중입니다. 끝나는 대로 여기에 추가됩니다.</div>`;
+function styleBox(where, text) {
+  return `<div class="chips" style="margin:10px 0 8px">${['기본', ...Object.keys(presets)].map(k => `<span class="chip" data-preset="${esc(k)}" data-where="${where}">${esc(k)}</span>`).join('')}</div>
+  <textarea id="style-${where}" rows="2" maxlength="500" placeholder="프롬프트를 직접 적어도 됩니다. 예: 시험에 나올 정의 위주로 짧게, 헷갈리기 쉬운 개념은 서로 비교해서">${esc(text)}</textarea>
+  <p style="font-size:13px;color:var(--sub);margin:6px 0 0">적은 프롬프트는 정리 방식에만 반영됩니다. 근거 쪽을 붙이고 원문과 대조하는 검증은 어떤 방식이든 그대로 합니다. 수업 중에 말로만 강조한 내용은 자료에 적혀 있지 않으면 반영할 수 없습니다.</p>`;
+}
+function stylePanel() {
+  if (reStyle === null) reStyle = C.style || '';
+  const now = C.style ? `“${esc(C.style)}”` : '기본 (개념을 설명과 예시로 정리, 중요한 것은 자세히)';
+  return `<details class="card" id="stylecard" ${styleBusy || reStyle !== (C.style || '') || C.restyle_error ? 'open' : ''}><summary><b>프롬프트 설정</b> <small style="color:var(--sub)">지금: ${now}</small></summary>
+  ${styleBox('re', reStyle)}
+  <div class="row" style="margin-top:10px"><button class="p" id="restyle" ${C.status !== 'done' || styleBusy ? 'disabled' : ''}>${restyling() || styleBusy ? '다시 정리하는 중…' : '이 방식으로 다시 정리'}</button>
+  <span style="font-size:13px;color:var(--sub)">강의 ${C.lectures.length}개를 다시 읽습니다(강의마다 AI 호출 1번). 예상문제와 풀이 기록은 그대로 둡니다.</span></div>
+  ${C.restyle_error ? `<div class="err">다시 정리하지 못했습니다. 이전 정리를 그대로 두었습니다: ${esc(C.restyle_error)}</div>` : ''}</details>`;
+}
+const IMP = {'핵심': 'warn', '참고': 'gray'};
 function concepts() {
   return `<h2>개념 정리 <small>모든 개념에 근거 쪽을 붙이고, 인용 구절이 그 쪽에 있는지 확인했습니다</small></h2>
+  ${C.lectures.length ? stylePanel() : ''}
   ${C.lectures.map(l => `<div class="card"><b style="font-size:18px">${esc(l.analysis.title || l.id)}</b>
   <span class="badge gray">${esc(l.id)} · ${l.pages}쪽</span>
   <ul>${(l.analysis.summary || []).map(s => `<li>${esc(s)}</li>`).join('')}</ul>
-  <table><tr><th>개념</th><th>설명</th><th>근거</th></tr>${l.analysis.concepts.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.explanation)}</td>
+  <table><tr><th>개념</th><th>설명</th><th>근거</th></tr>${l.analysis.concepts.map(c => `<tr><td style="min-width:150px"><b>${esc(c.name)}</b>${c.importance && c.importance !== '보통' ? `<br><span class="badge ${IMP[c.importance]}">${esc(c.importance)}</span>` : ''}</td>
+  <td class="imp-${c.importance === '핵심' ? 'key' : c.importance === '참고' ? 'ref' : 'mid'}">${esc(c.explanation)}${(c.details || []).length ? `<ul class="det">${c.details.map(d => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}${c.example ? `<div class="src"><b>예</b> ${esc(c.example)}</div>` : ''}</td>
   <td>${c.fail ? `<span class="badge bad" title="${esc(c.fail)}">미확인</span>` : `<span class="badge ok">p.${esc(c.page)} 확인</span>`}</td></tr>`).join('')}</table></div>`).join('')}${waiting()}`;
 }
 
@@ -266,7 +306,9 @@ function verify() {
 /* ---------- 공통 ---------- */
 const views = {home, concepts, quiz, weak, verify};
 function render() {
-  $('cname').textContent = C ? C.name : '';
+  const list = courses.filter(c => c.status !== 'error' || (C && c.id === C.id));
+  $('csel').hidden = !list.length;
+  $('csel').innerHTML = `<option value="">${C ? '← 과목 목록' : '과목 선택'}</option>` + list.map(c => `<option value="${c.id}" ${C && c.id === C.id ? 'selected' : ''}>${esc(c.name)}${c.status === 'running' ? ' (분석 중)' : ''}</option>`).join('');
   $('nav').innerHTML = TABS.map(([k, t]) => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}" ${k !== 'home' && !C ? 'disabled' : ''}>${t}</button>`).join('');
   const p = C && C.status === 'running' ? C.progress : null;
   $('prog').innerHTML = p ? `<div class="prog"><div><b>분석 중 ${p.done}/${p.total}</b><div class="track"><i style="width:${pct(p.done, p.total)}%"></i></div><span>${esc(p.message)}</span></div></div>` : '';
@@ -280,7 +322,7 @@ async function refresh() {
   if (cid) {
     try {
       const fresh = await api('/api/courses/' + cid);
-      if (!C || C.id !== cid) { W = null; advice = null; flt = {lec: '', state: ''}; }
+      if (!C || C.id !== cid) { W = null; advice = null; reStyle = null; flt = {lec: '', state: ''}; }
       C = fresh; tab = views[t] && t !== 'home' ? t : 'concepts';
       // 내용이 달라졌을 때만 다시 그린다 (입력 중인 답이 지워지지 않게)
       const key = [cid, tab, C.lectures.length, C.status].join('/');
@@ -297,9 +339,24 @@ function renderTop() {
   $('prog').innerHTML = p ? `<div class="prog"><div><b>분석 중 ${p.done}/${p.total}</b><div class="track"><i style="width:${pct(p.done, p.total)}%"></i></div><span>${esc(p.message)}</span></div></div>` : '';
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-del],[data-tab],[data-open],[data-chip],[data-act],#drop,#go,#clear,#advise,#retry,#reset');
+  const t = e.target.closest('[data-preset],#restyle,[data-ren],[data-del],[data-tab],[data-open],[data-chip],[data-act],#drop,#go,#clear,#advise,#retry,#reset');
   if (!t) return;
-  if (t.dataset.del) {
+  if (t.dataset.preset) {
+    const text = presets[t.dataset.preset] || '';
+    if (t.dataset.where === 'up') upStyle = text; else reStyle = text;
+    $('style-' + t.dataset.where).value = text;
+  }
+  else if (t.id === 'restyle') {
+    styleBusy = true; render();
+    api(`/api/courses/${C.id}/restyle`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({style: reStyle})})
+      .then(() => { reStyle = null; }, err => alert(err.message)).then(() => { styleBusy = false; lastKey = ''; return refresh(); });
+  }
+  else if (t.dataset.ren) {
+    const name = prompt('과목 이름을 입력하세요.', t.dataset.name);
+    if (name && name.trim() && name.trim() !== t.dataset.name)
+      api('/api/courses/' + t.dataset.ren, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name})}).then(() => { lastKey = ''; return refresh(); }, err => alert(err.message));
+  }
+  else if (t.dataset.del) {
     if (confirm(`"${t.dataset.name}" 과목을 삭제할까요?\n올린 파일, 분석 결과, 풀이 기록이 모두 지워지고 되돌릴 수 없습니다.`))
       api('/api/courses/' + t.dataset.del, {method: 'DELETE'}).then(() => { if (C && C.id === t.dataset.del) location.hash = ''; }, err => alert(err.message)).then(refresh);
   }
@@ -317,7 +374,9 @@ document.addEventListener('click', e => {
   }
   else if (t.id === 'retry') { flt.state = 'wrong'; location.hash = C.id + '/quiz'; }
 });
+document.addEventListener('input', e => { if (e.target.id === 'style-up') upStyle = e.target.value; if (e.target.id === 'style-re') reStyle = e.target.value; });
 document.addEventListener('change', e => {
+  if (e.target.id === 'csel') { const v = e.target.value; location.hash = v ? v + '/' + (C && tab !== 'home' ? tab : 'concepts') : ''; }
   if (e.target.id === 'pick') { addFiles(e.target.files); e.target.value = ''; }
   if (e.target.id === 'flec') { flt.lec = e.target.value; render(); }
   if (e.target.id === 'fstate') { flt.state = e.target.value; render(); }
@@ -327,6 +386,7 @@ document.addEventListener('dragover', e => { e.preventDefault(); const d = $('dr
 document.addEventListener('dragleave', e => { const d = $('drop'); if (d && !e.relatedTarget) d.classList.remove('over'); });
 document.addEventListener('drop', e => { e.preventDefault(); if (tab !== 'home') location.hash = ''; addFiles(e.dataTransfer.files); });
 window.addEventListener('hashchange', refresh);
+api('/api/presets').then(p => { presets = p; lastKey = ''; render(); }).catch(() => {});
 refresh();
 </script>
 </body>

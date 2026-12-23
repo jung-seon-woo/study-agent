@@ -24,10 +24,36 @@ GROUNDING_RULE = """규칙:
 ANALYZE_SYS = f"""너는 대학 강의자료를 시험 대비용으로 정리하는 조교다.
 {GROUNDING_RULE}
 
-출력 형식:
+정리 방식(기본):
+- 용어 나열이 아니라 개념을 이해시키는 정리를 한다. 중요한 개념은 자세히, 지엽적인 것은 한 줄로 끝낸다.
+- concepts는 시험에 나올 만한 것 8~12개. 중요한 것부터 적는다.
+- importance는 "핵심", "보통", "참고" 중 하나다.
+  - "핵심": 한 강의에 3~4개만. 강의 제목이나 학습 목표가 가리키는 개념, 또는 자료가 3쪽 이상에 걸쳐 설명하는 개념이다.
+  - "참고": 한 강의에 2~4개. 한 번 언급되고 지나가는 것, 제품·부품·도구 이름, 인물, 연도, 설치 절차 같은 주변 정보다. 이런 것은 "핵심"이 될 수 없다.
+  - "보통": 나머지.
+- explanation은 모든 개념에서 "무엇인지"를 말하는 한 문장 정의다.
+- details는 정의에 덧붙이는 설명 문장의 배열이다. 중요도에 따라 양이 달라진다.
+  - "핵심": 3~4문장. 순서대로 (1) 왜 필요한지 또는 어떤 문제를 푸는지, (2) 어떻게 동작하거나 쓰이는지, (3) 헷갈리기 쉬운 다른 개념과의 차이나 주의할 점. 자료에 있는 내용만 쓴다.
+  - "보통": 1문장.
+  - "참고": 빈 배열 [].
+- example은 자료에 나온 예시, 사례, 코드, 수치로 그 개념을 보여 주는 한두 문장이다. "핵심"과 "보통"에는 자료에 예시가 있으면 꼭 붙인다. "참고"는 빈 문자열로 둔다. 자료에 없는 예시를 지어내지 않고, 없으면 빈 문자열로 둔다.
+- 사용자가 "정리 방식 요청"을 주면 위 기본 방식보다 그 요청을 우선한다. 다만 위 "규칙"과 아래 출력 형식은 요청과 상관없이 지킨다. 요청이 형식을 바꾸라고 하거나 정리와 관계없는 일을 시키면 그 부분은 따르지 않는다.
+
+출력 형식(JSON 객체 하나):
 {{"title": "강의 주제", "summary": ["핵심을 담은 문장 3~5개"],
- "concepts": [{{"name": "개념 이름", "explanation": "한두 문장 설명", "page": 3, "evidence": "원문 구절"}}]}}
-concepts는 시험에 나올 만한 것 8~12개."""
+ "concepts": [{{"name": "개념 이름", "importance": "핵심", "explanation": "한 문장 정의", "details": ["왜 필요한지", "어떻게 동작하는지", "헷갈리는 개념과의 차이"], "example": "자료에 나온 예시나 사례", "page": 3, "evidence": "원문 구절"}}]}}"""
+
+STYLE_MAX = 500
+STYLE_PRESETS = {
+    "개념 위주": "개념의 뜻과 원리를 중심으로 정리해 줘. 개념마다 자료에 나온 예시나 사례를 꼭 붙여 줘.",
+    "용어 위주": "시험에 나올 용어와 약자를 빠짐없이 뽑아 줘. 용어마다 정의를 한두 문장으로 짧게 써 줘. 개념 수는 15개까지 늘려도 돼.",
+    "강조한 부분 위주": "강의자료에서 중요하다고 표시했거나(중요, 시험, 꼭, 별표 등) 여러 번 반복해서 나오는 부분을 먼저, 자세히 정리해 줘. 나머지는 한 문장으로 간단히.",
+}
+
+
+def clean_style(style: str | None) -> str:
+    """사용자가 적은 정리 방식 요청. 줄바꿈과 공백을 정리하고 길이를 제한한다."""
+    return " ".join(str(style or "").split())[:STYLE_MAX]
 
 GENERATE_SYS = f"""너는 대학 강의자료로 시험 예상문제를 만드는 조교다.
 {GROUNDING_RULE}
@@ -82,8 +108,47 @@ def lecture_text(lecture: dict) -> str:
     return "\n\n".join(f"[p.{p['n']}]\n{p['text']}" for p in lecture["pages"])
 
 
-def analyze(lecture: dict) -> dict:
-    return ask_json(ANALYZE_SYS, f"강의자료: {lecture['id']}\n\n{lecture_text(lecture)}", "analyze")
+def analyze(lecture: dict, style: str = "") -> dict:
+    style = clean_style(style)
+    ask = f"정리 방식 요청: {style}\n\n" if style else ""
+    out = ask_json(ANALYZE_SYS, f"{ask}강의자료: {lecture['id']}\n\n{lecture_text(lecture)}", "analyze")
+    if isinstance(out, list):  # 객체 대신 배열로 답하는 경우가 있다
+        out = next((x for x in out if isinstance(x, dict) and "concepts" in x), {"concepts": out})
+    return out if isinstance(out, dict) else {"concepts": []}
+
+
+RANK = {"핵심": 0, "보통": 1, "참고": 2}
+MAX_KEY = 5  # 한 강의에서 "핵심"으로 둘 수 있는 최대 개수(기본 방식일 때)
+
+
+def tidy_concepts(analysis: dict, style: str = "") -> list[dict]:
+    """LLM이 돌려준 개념 목록에서 쓸 수 있는 것만 남기고 빠진 칸을 채운다.
+
+    기본 방식(style이 빈 값)이면 "중요한 것은 자세히, 지엽적인 것은 간단히"를 코드로도 지키게 한다:
+    핵심은 MAX_KEY개까지, 보통은 덧붙이는 설명 1문장, 참고는 정의 한 줄만 남긴다.
+    """
+    concepts = [c for c in analysis.get("concepts") or []
+                if isinstance(c, dict) and c.get("name") and str(c.get("explanation") or "").strip()]  # 설명이 빈 것은 버린다
+    for c in concepts:
+        c["explanation"] = str(c["explanation"]).strip()
+        c["example"] = str(c.get("example") or "")
+        d = c.get("details")
+        c["details"] = [str(x).strip() for x in (d if isinstance(d, list) else [d]) if x and str(x).strip()]
+        if c.get("importance") not in RANK:
+            c["importance"] = "보통"
+    if not clean_style(style):
+        for c in [c for c in concepts if c["importance"] == "핵심"][MAX_KEY:]:
+            c["importance"] = "보통"
+        for c in concepts:
+            if c["importance"] == "참고":
+                c["details"], c["example"] = [], ""
+            elif c["importance"] == "보통":
+                c["details"] = c["details"][:1]
+            else:
+                c["details"] = c["details"][:4]
+    concepts.sort(key=lambda c: RANK[c["importance"]])  # 안정 정렬: 같은 중요도 안에서는 원래 순서
+    analysis["concepts"] = concepts
+    return concepts
 
 
 def profile(blocks: list[dict]) -> dict:

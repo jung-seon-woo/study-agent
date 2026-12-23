@@ -8,7 +8,7 @@ from .ingest import load_exam, load_lectures
 
 
 def run(lecture_dir: Path, exam_path: Path | None = None, progress=None, on_lecture=None,
-        notes: list[str] | None = None) -> dict:
+        notes: list[str] | None = None, style: str = "") -> dict:
     """progress(done, total, message)로 진행 상황을, on_lecture(result)로 끝난 강의를 알린다.
 
     시험지가 있으면 A(강의자료만)와 B(기출 분석 추가)를 둘 다 만들어 적중률을 비교하고 B를 보여 준다.
@@ -66,9 +66,8 @@ def run(lecture_dir: Path, exam_path: Path | None = None, progress=None, on_lect
 
     def work(arg: tuple[int, dict]) -> dict:
         n, lecture = arg
-        analysis = generate.analyze(lecture)
-        concepts = [c for c in analysis.get("concepts", []) if isinstance(c, dict) and c.get("name")]
-        analysis["concepts"] = concepts
+        analysis = generate.analyze(lecture, style)
+        concepts = generate.tidy_concepts(analysis, style)
         for c in concepts:
             c["fail"] = evaluate.ground(c, lecture, need_answer=False)
         out = {"id": lecture["id"], "pages": len(lecture["pages"]), "analysis": analysis, "shown": shown,

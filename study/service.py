@@ -60,6 +60,9 @@ def load(cid: str) -> dict:
     if not path.exists():
         raise NotFound("없는 과목입니다. list_courses로 과목 id를 확인하세요.")
     course = json.loads(path.read_text("utf-8"))
+    if course["status"] == "running" and course.get("restyling") and time.time() - path.stat().st_mtime > STALE:
+        # 개념 정리만 다시 만들다 멈춘 경우: 이전 정리와 문제는 그대로 있으므로 쓸 수 있는 과목이다
+        course.update(status="done", restyling=False, restyle_error="다시 정리가 중간에 멈췄습니다. 이전 정리를 그대로 두었습니다.")
     if course["status"] == "running" and time.time() - path.stat().st_mtime > STALE:
         course.update(status="error", error="분석이 중간에 멈췄습니다. 과목을 지우고 다시 올려 주세요.")
     return course
@@ -71,7 +74,12 @@ def list_courses() -> list[dict]:
         for folder in COURSES.iterdir():
             if (folder / "course.json").exists():
                 c = load(folder.name)
-                out.append({k: c.get(k) for k in ("id", "name", "created", "status", "has_exam", "meta", "progress")})
+                row = {k: c.get(k) for k in ("id", "name", "created", "status", "has_exam", "meta", "progress")}
+                if c["status"] == "done":  # 과목 목록에서 진도를 바로 보여 준다
+                    ids = {q["qid"] for q in usable(c)}
+                    done = [a for qid, a in attempts(folder.name).items() if qid in ids]
+                    row.update(total=len(ids), tried=len(done), correct=sum(a["correct"] for a in done))
+                out.append(row)
     return sorted(out, key=lambda c: c["created"], reverse=True)
 
 
@@ -93,8 +101,9 @@ def new_course(name: str, has_exam: bool) -> dict:
             "progress": {"done": 0, "total": 1, "message": "자료를 읽는 중"}}
 
 
-def start(course: dict, exam_path: Path | None, fresh: bool = True, wait: bool = False) -> str:
+def start(course: dict, exam_path: Path | None, fresh: bool = True, wait: bool = False, style: str = "") -> str:
     cid = course["id"]
+    course["style"] = generate.clean_style(style)
     LIVE[cid] = course
     _save(course)
     worker = threading.Thread(target=_analyze, args=(course, exam_path, fresh), daemon=not wait)
@@ -105,7 +114,7 @@ def start(course: dict, exam_path: Path | None, fresh: bool = True, wait: bool =
 
 
 def add_from_folder(folder: str | Path, name: str = "", exam: str | Path | None = None,
-                    fresh: bool = True, wait: bool = False) -> str:
+                    fresh: bool = True, wait: bool = False, style: str = "") -> str:
     """내 컴퓨터의 폴더(또는 파일 하나)에서 PDF/PPTX를 복사해 과목을 만들고 분석을 시작한다.
 
     exam을 주지 않으면 이름에 시험·기출·중간·기말·exam 이 들어간 PDF 하나를 기출로 쓴다.
@@ -130,7 +139,7 @@ def add_from_folder(folder: str | Path, name: str = "", exam: str | Path | None 
     if exam_src:
         (base / "exam").mkdir()
         exam_path = Path(shutil.copy2(exam_src, base / "exam" / exam_src.name))
-    return start(course, exam_path, fresh, wait)
+    return start(course, exam_path, fresh, wait, style)
 
 
 def _analyze(course: dict, exam_path: Path | None, fresh: bool) -> None:
@@ -145,7 +154,8 @@ def _analyze(course: dict, exam_path: Path | None, fresh: bool) -> None:
                 course["progress"] = {"done": done, "total": total, "message": message}
                 _save(course)  # 다른 프로세스(웹, MCP)에서도 진행 상황이 보이게
 
-            data = pipeline.run(base / "lectures", exam_path, progress, course["lectures"].append)
+            data = pipeline.run(base / "lectures", exam_path, progress, course["lectures"].append,
+                                style=course.get("style", ""))
             (base / "texts.json").write_text(json.dumps(data.pop("texts"), ensure_ascii=False), "utf-8")
             if data["eval"]:
                 report.build(data, base / "report.html")
@@ -156,6 +166,84 @@ def _analyze(course: dict, exam_path: Path | None, fresh: bool) -> None:
             llm.FRESH = False
             _save(course)
             LIVE.pop(cid, None)
+
+
+def restyle(cid: str, style: str, wait: bool = False) -> str:
+    """개념 정리만 새 방식으로 다시 만든다. 문제와 풀이 기록은 그대로 둔다.
+
+    강의마다 LLM을 한 번씩 부르고, 새 개념도 근거 대조를 다시 거친다. 문제에 붙은 개념 이름이
+    새 목록에 없으면 같은 쪽의 개념으로 다시 잇는다. 도중에 실패하면 원래 정리를 그대로 둔다.
+    """
+    course = load(cid)
+    if course["status"] != "done":
+        raise Busy("분석이 끝난 과목만 다시 정리할 수 있습니다.")
+    texts_path = course_dir(cid) / "texts.json"
+    if not texts_path.is_file():
+        raise StudyError("이 과목은 원문이 남아 있지 않아 다시 정리할 수 없습니다. 자료를 다시 올려 주세요.")
+    if not RUN.acquire(blocking=False):
+        raise Busy("다른 과목을 분석하는 중입니다. 끝난 뒤 다시 시도해 주세요.")
+    style = generate.clean_style(style)
+    texts = json.loads(texts_path.read_text("utf-8"))
+    lectures = course["lectures"]
+    course.update(status="running", restyling=True, restyle_error=None,
+                  progress={"done": 0, "total": len(lectures), "message": "개념 정리를 다시 만드는 중"})
+    LIVE[cid] = course
+    _save(course)
+
+    def work() -> None:
+        try:
+            llm.FRESH = True
+            fresh = []
+            for i, lec in enumerate(lectures):
+                pages = [{"n": int(n), "text": t} for n, t in texts.get(lec["id"], {}).items()]
+                source = {"id": lec["id"], "pages": pages}
+                analysis = generate.analyze(source, style)
+                concepts = generate.tidy_concepts(analysis, style)
+                if not concepts:
+                    raise StudyError(f"{lec['id']}: 개념을 만들지 못했습니다.")
+                for c in concepts:
+                    c["fail"] = evaluate.ground(c, source, need_answer=False)
+                fresh.append(analysis)
+                course["progress"] = {"done": i + 1, "total": len(lectures), "message": f"다시 정리 완료: {lec['id']}"}
+                _save(course)
+            for lec, analysis in zip(lectures, fresh):  # 전부 성공한 뒤에만 바꾼다
+                lec["analysis"] = analysis
+                names = [c["name"] for c in analysis["concepts"]]
+                for v in ("A", "B"):
+                    for q in lec.get(v) or []:
+                        if q.get("concept") not in names:  # 같은 쪽, 없으면 가장 가까운 쪽의 개념으로 잇는다
+                            near = [c for c in analysis["concepts"] if isinstance(c.get("page"), int) and isinstance(q.get("page"), int)]
+                            q["concept"] = min(near, key=lambda c: abs(c["page"] - q["page"]))["name"] if near else "기타"
+            every = [c for lec in lectures for c in lec["analysis"]["concepts"]]
+            course["style"] = style
+            course.setdefault("meta", {}).update(concepts=len(every), concepts_passed=sum(not c["fail"] for c in every))
+        except Exception as e:
+            course["restyle_error"] = str(e)[:300]
+        finally:
+            llm.FRESH = False
+            course.update(status="done", restyling=False)
+            _save(course)
+            LIVE.pop(cid, None)
+            RUN.release()
+
+    worker = threading.Thread(target=work, daemon=not wait)
+    worker.start()
+    if wait:
+        worker.join()
+    return cid
+
+
+def rename_course(cid: str, name: str) -> str:
+    """과목 이름을 바꾼다. 바꾼 이름을 돌려준다."""
+    name = " ".join(str(name).split())[:60]
+    if not name:
+        raise StudyError("과목 이름을 입력해 주세요.")
+    if cid in LIVE:
+        raise Busy("분석 중인 과목은 이름을 바꿀 수 없습니다. 끝난 뒤 바꿔 주세요.")
+    course = load(cid)
+    course["name"] = name
+    _save(course)
+    return name
 
 
 def delete_course(cid: str) -> None:
@@ -291,7 +379,9 @@ def diagnose(cid: str) -> dict:
 
 def concepts(cid: str, lecture: str = "") -> list[dict]:
     return [{"lecture": lec["id"], "title": lec["analysis"].get("title"), "summary": lec["analysis"].get("summary"),
-             "concepts": [{"name": c["name"], "explanation": c["explanation"],
+             "concepts": [{"name": c["name"], "importance": c.get("importance"),
+                           "explanation": " ".join([c["explanation"], *(c.get("details") or [])]),
+                           "example": c.get("example") or None,
                            "source": None if c["fail"] else f"p.{c['page']}"} for c in lec["analysis"]["concepts"]]}
             for lec in load(cid).get("lectures", []) if lecture in lec["id"]]
 

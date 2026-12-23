@@ -59,6 +59,28 @@ def _parse(text: str) -> dict:
         return json.loads(text[start:end + 1])
 
 
+class _Reply:
+    def __init__(self, status_code: int, text: str):
+        self.status_code, self.text = status_code, text
+
+    def json(self):
+        return json.loads(self.text)
+
+
+def _post(url: str, payload: dict, key: str, limit: float = 150) -> _Reply:
+    """응답 전체에 시간 제한을 둔다. 일부 제공자는 답을 만드는 동안 빈 글자를 계속 보내서
+    읽기 제한 시간만으로는 끝없이 기다리게 된다."""
+    deadline = time.time() + limit
+    with httpx.stream("POST", url, json=payload, timeout=httpx.Timeout(30, read=90),
+                      headers={"Authorization": f"Bearer {key}"}) as r:
+        parts = []
+        for chunk in r.iter_bytes():
+            parts.append(chunk)
+            if time.time() > deadline:
+                raise httpx.ReadTimeout(f"{limit:.0f}초 안에 답이 끝나지 않음")
+        return _Reply(r.status_code, b"".join(parts).decode("utf-8", "replace"))
+
+
 def ask_json(system: str, user: str, tag: str) -> dict:
     """같은 입력은 캐시에서 돌려준다. tag는 캐시 파일 이름 앞부분."""
     digest = hashlib.sha256((system + "\n---\n" + user).encode("utf-8")).hexdigest()[:12]
@@ -88,8 +110,7 @@ def ask_json(system: str, user: str, tag: str) -> dict:
             try:
                 if name == "gemini":
                     _wait_turn()
-                r = httpx.post(base + "/chat/completions", json=payload, timeout=120,
-                               headers={"Authorization": f"Bearer {key}"})
+                r = _post(base + "/chat/completions", payload, key)
                 if r.status_code == 429:
                     quota = re.search(r'"quotaId":\s*"([^"]+)"', r.text)
                     delay = re.search(r'"retryDelay":\s*"([\d.]+)s"', r.text)
@@ -105,7 +126,7 @@ def ask_json(system: str, user: str, tag: str) -> dict:
                     errors.append(f"{name}: HTTP {r.status_code} {r.text[:150]}")
                     if r.status_code < 500:
                         break
-                    time.sleep(5)
+                    time.sleep((5, 15, 30, 30)[min(attempt, 3)])  # 서버 혼잡은 조금 기다리면 풀리는 경우가 많다
                     continue
                 body = r.json()
                 data = _parse(body["choices"][0]["message"]["content"])

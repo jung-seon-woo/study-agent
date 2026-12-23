@@ -82,3 +82,23 @@ def test_level_of():
     assert level_of({"level": "basic", "type": "계산"}) == "basic"
     assert level_of({"type": "계산"}) == "advanced"  # 난이도가 없는 예전 문제는 유형으로 어림
     assert level_of({"type": "개념 빈칸", "level": "어려움"}) == "basic"
+
+
+def test_tidy_concepts_and_style():
+    from study.generate import MAX_KEY, clean_style, tidy_concepts
+    a = {"concepts": [{"name": "정규화", "explanation": "설명", "importance": "매우 중요", "details": ["가", "나"]},
+                      {"explanation": "이름 없음"}, "잘못된 값",
+                      {"name": "글꼴", "explanation": "설명", "importance": "참고", "details": ["길게"], "example": "예"},
+                      {"name": "빈 설명", "explanation": " "},
+                      *[{"name": f"핵심{i}", "explanation": "설명", "importance": "핵심", "details": list("가나다라마")} for i in range(7)]]}
+    cs = tidy_concepts(a)
+    by = {c["name"]: c for c in cs}
+    assert "빈 설명" not in by
+    assert by["정규화"]["importance"] == "보통" and by["정규화"]["details"] == ["가"] and by["정규화"]["example"] == ""
+    assert by["글꼴"]["details"] == [] and by["글꼴"]["example"] == ""          # 참고는 한 줄만
+    assert sum(c["importance"] == "핵심" for c in cs) == MAX_KEY and len(by["핵심0"]["details"]) == 4
+    assert [c["importance"] for c in cs] == sorted((c["importance"] for c in cs), key=["핵심", "보통", "참고"].index)
+    kept = tidy_concepts({"concepts": [{"name": "글꼴", "explanation": "설명", "importance": "참고", "details": ["길게"], "example": "예"}]}, "전부 자세히")
+    assert kept[0]["details"] == ["길게"] and kept[0]["example"] == "예"          # 프롬프트를 주면 자르지 않는다
+    assert clean_style("  용어\n위주로   짧게 ") == "용어 위주로 짧게"
+    assert len(clean_style("가" * 2000)) == 500 and clean_style(None) == ""

@@ -51,12 +51,14 @@ def list_courses() -> list[dict]:
 
 
 @tool(WRITE)
-def analyze_materials(folder: str, name: str = "", exam_file: str = "") -> dict:
+def analyze_materials(folder: str, name: str = "", exam_file: str = "", summary_style: str = "") -> dict:
     """내 컴퓨터의 폴더(또는 파일 하나)에 있는 PDF/PPTX 강의자료로 새 과목을 만들고 분석을 시작합니다.
     기출 시험지는 exam_file로 주거나, 폴더 안에서 이름에 시험·기출·중간·기말이 들어간 PDF를 자동으로 씁니다.
     분석은 1~3분 걸리며 바로 과목 id를 돌려줍니다. get_status로 진행 상황을 확인하세요.
+    summary_style에 개념 정리 방식을 한두 문장으로 적을 수 있습니다(예: "용어 위주로 짧게", "자료에서 강조한 부분 위주로").
+    비우면 개념을 설명과 예시로 정리하고 중요한 것을 자세히 씁니다.
     자료 내용은 외부 LLM(Gemini)으로 전송됩니다."""
-    cid = service.add_from_folder(folder, name, exam_file or None)
+    cid = service.add_from_folder(folder, name, exam_file or None, style=summary_style)
     return {"course_id": cid, "status": "running", "next": "get_status로 진행 상황을 확인하세요."}
 
 

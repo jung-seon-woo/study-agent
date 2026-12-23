@@ -11,11 +11,11 @@ import webbrowser
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from . import service
+from . import generate, service
 
 STATIC = Path(__file__).resolve().parent / "static"
 MAX_FILE = 60 * 1024 * 1024
@@ -60,7 +60,7 @@ def list_courses() -> list[dict]:
 
 @app.post("/api/courses")
 async def create_course(lectures: list[UploadFile] = File(...), exam: UploadFile | None = File(None),
-                        name: str = Form(""), fresh: bool = Form(True)) -> dict:
+                        name: str = Form(""), fresh: bool = Form(True), style: str = Form("")) -> dict:
     course = service.new_course(name, bool(exam))
     base = service.COURSES / course["id"]
     try:
@@ -72,12 +72,27 @@ async def create_course(lectures: list[UploadFile] = File(...), exam: UploadFile
     except HTTPException:
         shutil.rmtree(base, ignore_errors=True)  # 거절한 업로드의 빈 폴더를 남기지 않는다
         raise
-    return {"id": service.start(course, exam_path, fresh)}
+    return {"id": service.start(course, exam_path, fresh, style=style)}
 
 
 @app.get("/api/courses/{cid}")
 def get_course(cid: str) -> dict:
     return service.get_course(cid)
+
+
+@app.get("/api/presets")
+def presets() -> dict:
+    return generate.STYLE_PRESETS
+
+
+@app.post("/api/courses/{cid}/restyle")
+def restyle(cid: str, body: dict = Body(...)) -> dict:
+    return {"id": service.restyle(cid, body.get("style", ""))}
+
+
+@app.patch("/api/courses/{cid}")
+def rename_course(cid: str, body: dict = Body(...)) -> dict:
+    return {"name": service.rename_course(cid, body.get("name", ""))}
 
 
 @app.delete("/api/courses/{cid}/attempts")

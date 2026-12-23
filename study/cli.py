@@ -30,7 +30,7 @@ def cmd_list(args) -> None:
 
 
 def cmd_analyze(args) -> None:
-    cid = service.add_from_folder(args.folder, args.name, args.exam, fresh=not args.reuse)
+    cid = service.add_from_folder(args.folder, args.name, args.exam, fresh=not args.reuse, style=args.style)
     print(f"과목 id: {cid}")
     last = None
     while True:
@@ -115,6 +115,7 @@ def main() -> None:
     p.add_argument("--exam", help="기출 시험지 PDF (없으면 파일 이름으로 자동 인식)")
     p.add_argument("--name", default="")
     p.add_argument("--reuse", action="store_true", help="저장된 AI 응답 재사용")
+    p.add_argument("--style", default="", help='개념 정리 방식 (예: "용어 위주로 짧게")')
     p.set_defaults(fn=cmd_analyze)
     p = sub.add_parser("quiz", help="터미널에서 문제 풀기")
     p.add_argument("course")
