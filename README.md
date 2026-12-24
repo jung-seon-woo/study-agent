@@ -16,6 +16,50 @@ Claude (study-mcp)    ─┼─▶ service.py ─▶ ~/.study-agent/data/
 - 다음 화면 시안(눌러 볼 수 있음): [docs/index.html](docs/index.html)
 - 지금 화면 그림: [docs/screens](docs/screens)
 
+## 설치하기 (Windows)
+
+만들어 둔 결과만 보려면 설치 없이 위의 링크를 여세요. 내 강의자료를 분석하려면 아래 순서대로 합니다. 비용은 들지 않습니다.
+
+### 1. 무료 AI 키 발급
+
+1. https://aistudio.google.com/apikey 에 구글 계정으로 로그인합니다.
+2. **API 키 만들기**(Create API key)를 누르고 나온 키를 복사합니다. 결제 정보는 등록하지 않아도 됩니다.
+
+Gemini 키 하나면 됩니다. Gemini가 막힐 때 대신 쓸 예비 키가 필요하면 https://openrouter.ai/keys 에서 하나 더 발급받습니다.
+
+### 2. uv 설치
+
+uv는 파이썬과 필요한 부품을 알아서 받아 주는 프로그램입니다. PowerShell을 열어 아래 한 줄을 실행하고, 끝나면 창을 닫습니다.
+
+```
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+### 3. 프로그램 받기
+
+이 페이지 위쪽의 초록색 **Code** → **Download ZIP**을 누르고, 받은 파일의 압축을 풉니다.
+
+### 4. 키 넣기
+
+`start.bat`이 있는 폴더에 메모장으로 `.env` 파일을 만들고 아래처럼 적습니다.
+
+```
+GEMINI_API_KEY=복사한 키
+GEMINI_MODEL=gemini-3.5-flash-lite
+```
+
+예비 키도 있으면 `OPENROUTER_API_KEY=복사한 키`를 한 줄 더 적습니다. 저장할 때 파일 형식을 **모든 파일**로 바꿔야 `.env.txt`가 되지 않습니다.
+
+### 5. 실행
+
+`start.bat`을 더블클릭합니다. 처음에는 부품을 받느라 시간이 걸리고, 끝나면 브라우저가 열립니다. 끝낼 때는 검은 창을 닫습니다.
+
+### 주의
+
+- 키는 비밀번호처럼 다루세요. 깃허브나 게시판, 단톡방에 올리면 안 됩니다.
+- Gemini 무료 등급에 보낸 내용은 구글이 서비스 개선에 쓸 수 있습니다. 개인정보가 든 파일은 올리지 마세요.
+- `'uv'은(는) 내부 또는 외부 명령... 아닙니다`가 나오면 2번을 한 뒤 컴퓨터를 다시 시작하세요.
+
 ## 웹 화면
 
 `start.bat`을 더블클릭하거나 `uv run study-web`. http://127.0.0.1:8010 에서 파일을 끌어다 놓고 "분석 시작"을 누릅니다.
